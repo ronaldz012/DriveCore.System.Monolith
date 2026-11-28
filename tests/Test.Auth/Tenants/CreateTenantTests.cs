@@ -141,7 +141,7 @@ public class CreateTenantTests
         Assert.NotNull(savedBranch);
         Assert.Equal("Main Branch", savedBranch.Name);
 
-        var savedRoles = await dbContext.Roles
+        var savedRoles = await dbContext.LegacyRoles
             .IgnoreQueryFilters()
             .Where(r => r.TenantId == savedTenant.Id)
             .ToListAsync();

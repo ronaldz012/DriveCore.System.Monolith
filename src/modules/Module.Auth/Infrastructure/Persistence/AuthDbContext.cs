@@ -1,12 +1,22 @@
 using Common.Contracts.authentication;
 using Common.Domain;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Infrastructure.Persistence;
 
-public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConnectionContext tenantConnectionContext) : DbContext(options), IAuthDbContext
+// New authentication stack: ASP.NET Core Identity tables (AspNetUsers, AspNetRoles,
+// claims, logins, tokens) plus the new UserBranch table. The legacy entities
+// (User, Role, UserBranchRole, RoleFeaturePermission) stay mapped until the
+// cutover migration drops them: their physical tables keep the old names via
+// ToTable, only the DbSet properties changed (LegacyUsers/LegacyRoles) because
+// IdentityDbContext already declares Users/Roles.
+public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConnectionContext tenantConnectionContext)
+    : IdentityDbContext<AuthUser, AuthRole, Guid>(options), IAuthDbContext
 {
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
@@ -28,15 +38,24 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
         return base.SaveChangesAsync(cancellationToken);
     }
 
+    // ── Legacy model (tables keep their original names) ──────────────
     public DbSet<Tenant> Tenants { get; set; }
     public DbSet<Plan> Plans { get; set; }
     public DbSet<Feature> Features { get; set; }
-    public DbSet<User> Users { get; set; }
-    public DbSet<Role> Roles { get; set; }
+    public DbSet<User> LegacyUsers { get; set; }
+    public DbSet<Role> LegacyRoles { get; set; }
     public DbSet<Branch> Branches { get; set; }
     public DbSet<UserBranchRole> UserBranchRoles { get; set; }
     public DbSet<TenantDataBase> TenantDatabases { get; set; }
     public DbSet<RoleFeaturePermission> RoleFeaturePermissions { get; set; }
+
+    // ── New model ────────────────────────────────────────────────────
+    public DbSet<UserBranch> UserBranches { get; set; }
+
+    // IAuthDbContext keeps the original member names so use cases and
+    // seeders are untouched by the DbSet rename above.
+    DbSet<User> IAuthDbContext.Users => LegacyUsers;
+    DbSet<Role> IAuthDbContext.Roles => LegacyRoles;
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -51,6 +70,7 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
 
         modelBuilder.Entity<User>(e =>
         {
+            e.ToTable("Users");
             e.HasIndex(u => u.Email).IsUnique();
 
             e.HasMany(u => u.UserBranchRoles)
@@ -61,6 +81,19 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
             e.Ignore(u => u.Tenant);
 
             e.HasQueryFilter(u => u.DeletedAt == null && u.TenantId == tenantConnectionContext.TenantId);
+        });
+
+        modelBuilder.Entity<Role>(e =>
+        {
+            e.ToTable("Roles");
+            e.HasIndex(r => new { r.TenantId, r.Name }).IsUnique();
+
+            e.HasMany(r => r.RoleFeaturePermissions)
+                .WithOne(rfp => rfp.Role)
+                .HasForeignKey(rfp => rfp.RoleId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            e.HasQueryFilter(r => r.TenantId == tenantConnectionContext.TenantId);
         });
 
         modelBuilder.Entity<Tenant>(e =>
@@ -111,18 +144,6 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
             });
         });
 
-        modelBuilder.Entity<Role>(e =>
-        {
-            e.HasIndex(r => new { r.TenantId, r.Name }).IsUnique();
-
-            e.HasMany(r => r.RoleFeaturePermissions)
-                .WithOne(rfp => rfp.Role)
-                .HasForeignKey(rfp => rfp.RoleId)
-                .OnDelete(DeleteBehavior.Cascade);
-
-            e.HasQueryFilter(r => r.TenantId == tenantConnectionContext.TenantId);
-        });
-
         modelBuilder.Entity<RoleFeaturePermission>(e =>
         {
             e.HasIndex(rfp => new { rfp.RoleId, rfp.FeatureKey }).IsUnique();
@@ -153,6 +174,66 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
         modelBuilder.Entity<Branch>(e =>
         {
             e.HasQueryFilter(branch => branch.TenantId == tenantConnectionContext.TenantId);
+        });
+
+        // ── New model ──────────────────────────────────────────────
+        // IdentityDbContext already configured the AspNet* tables (names,
+        // lengths, normalized indexes). Only the tenant pieces are ours.
+        //
+        // FK policy: TenantId is a routing discriminator (query filters), never
+        // an FK — matching the legacy Users/Roles and the tenant-schema tables,
+        // where no Tenants table is reachable at all. Intra-model relationships
+        // (UserBranch -> Branch/AuthUser, AuthUser -> AuthRole) keep real FKs.
+
+        modelBuilder.Entity<AuthUser>(e =>
+        {
+            e.HasIndex(u => u.TenantId);
+
+            e.HasOne(u => u.Role)
+                .WithMany()
+                .HasForeignKey(u => u.RoleId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            e.HasQueryFilter(u => u.TenantId == tenantConnectionContext.TenantId);
+        });
+
+        modelBuilder.Entity<AuthRole>(e =>
+        {
+            // Identity's default RoleNameIndex is globally unique on
+            // NormalizedName; multi-tenant roles repeat names across tenants
+            // (Vendedor, OWNER, ADMINISTRADOR...). Uniqueness is enforced by
+            // (TenantId, Name) below instead.
+            e.HasIndex(r => r.NormalizedName).IsUnique(false);
+
+            e.HasIndex(r => r.TenantId);
+            e.HasIndex(r => new { r.TenantId, r.Name }).IsUnique();
+            e.HasQueryFilter(r => r.TenantId == tenantConnectionContext.TenantId);
+        });
+
+        // One claim per (role, type, value) — re-runs or double inserts fail
+        // loudly instead of duplicating permissions.
+        modelBuilder.Entity<IdentityRoleClaim<Guid>>(e =>
+        {
+            e.HasIndex(rc => new { rc.RoleId, rc.ClaimType, rc.ClaimValue }).IsUnique();
+        });
+
+        modelBuilder.Entity<UserBranch>(e =>
+        {
+            e.HasKey(ub => new { ub.UserId, ub.BranchId });
+
+            e.HasIndex(ub => ub.TenantId);
+
+            e.HasOne(ub => ub.User)
+                .WithMany()
+                .HasForeignKey(ub => ub.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            e.HasOne(ub => ub.Branch)
+                .WithMany()
+                .HasForeignKey(ub => ub.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            e.HasQueryFilter(ub => ub.TenantId == tenantConnectionContext.TenantId);
         });
     }
 }

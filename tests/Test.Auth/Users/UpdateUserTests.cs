@@ -65,7 +65,7 @@ public class UpdateUserTests
         var branchId2 = Guid.NewGuid();
         var roleId2 = Guid.NewGuid();
         dbContext.Branches.Add(new Branch { Id = branchId2, Name = "Branch2", Place = "Y", PhoneNumber = "456", CreatedAt = DateTime.UtcNow });
-        dbContext.Roles.Add(new Role { Id = roleId2, Name = "Manager" });
+        dbContext.LegacyRoles.Add(new Role { Id = roleId2, Name = "Manager" });
         await dbContext.SaveChangesAsync();
 
         var sut = CreateSut(dbContext);
@@ -88,7 +88,7 @@ public class UpdateUserTests
         Assert.True(result.IsSuccess);
         Assert.Equal(userId, result.Value.UserId);
 
-        var saved = await dbContext.Users
+        var saved = await dbContext.LegacyUsers
             .IgnoreQueryFilters()
             .Include(u => u.UserBranchRoles)
             .FirstAsync(u => u.Id == userId);
@@ -181,10 +181,10 @@ public class UpdateUserTests
         var role3 = Guid.NewGuid();
         dbContext.Branches.Add(new Branch { Id = branch2, Name = "B2", Place = "Y", PhoneNumber = "456", CreatedAt = DateTime.UtcNow });
         dbContext.Branches.Add(new Branch { Id = branch3, Name = "B3", Place = "Z", PhoneNumber = "789", CreatedAt = DateTime.UtcNow });
-        dbContext.Roles.Add(new Role { Id = role2, Name = "Manager" });
-        dbContext.Roles.Add(new Role { Id = role3, Name = "Viewer" });
+        dbContext.LegacyRoles.Add(new Role { Id = role2, Name = "Manager" });
+        dbContext.LegacyRoles.Add(new Role { Id = role3, Name = "Viewer" });
 
-        var user = dbContext.Users.Local.First(u => u.Id == userId);
+        var user = dbContext.LegacyUsers.Local.First(u => u.Id == userId);
         user.UserBranchRoles =
         [
             new UserBranchRole { UserId = userId, BranchId = branchId, RoleId = roleId },
@@ -209,7 +209,7 @@ public class UpdateUserTests
 
         Assert.True(result.IsSuccess);
 
-        var saved = await dbContext.Users
+        var saved = await dbContext.LegacyUsers
             .IgnoreQueryFilters()
             .Include(u => u.UserBranchRoles)
             .FirstAsync(u => u.Id == userId);
@@ -226,7 +226,7 @@ public class UpdateUserTests
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
         var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        var user = dbContext.Users.Local.First(u => u.Id == userId);
+        var user = dbContext.LegacyUsers.Local.First(u => u.Id == userId);
         user.UserBranchRoles =
         [
             new UserBranchRole { UserId = userId, BranchId = branchId, RoleId = roleId },
@@ -249,7 +249,7 @@ public class UpdateUserTests
 
         Assert.True(result.IsSuccess);
 
-        var saved = await dbContext.Users
+        var saved = await dbContext.LegacyUsers
             .IgnoreQueryFilters()
             .Include(u => u.UserBranchRoles)
             .FirstAsync(u => u.Id == userId);

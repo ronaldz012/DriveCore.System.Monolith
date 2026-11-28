@@ -74,7 +74,7 @@ public class CreateUserTests
 
         SeedTenant(dbContext, tenantId);
         dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow });
-        dbContext.Roles.Add(new Role { Id = roleId, Name = "Employee" });
+        dbContext.LegacyRoles.Add(new Role { Id = roleId, Name = "Employee" });
         await dbContext.SaveChangesAsync();
 
         var sut = CreateSut(dbContext, tenantContext);
@@ -94,7 +94,7 @@ public class CreateUserTests
         Assert.NotEqual(Guid.Empty, result.Value.UserId);
         Assert.Equal("https://ticket.test/setup", result.Value.SetupUrl);
 
-        var savedUser = await dbContext.Users
+        var savedUser = await dbContext.LegacyUsers
             .IgnoreQueryFilters()
             .Include(u => u.UserBranchRoles)
             .FirstOrDefaultAsync(u => u.Email == "employee@test.com");
@@ -122,7 +122,7 @@ public class CreateUserTests
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
         SeedTenant(dbContext, tenantId);
-        dbContext.Users.Add(new User
+        dbContext.LegacyUsers.Add(new User
         {
             Id = Guid.NewGuid(),
             Email = "existing@test.com",
@@ -165,7 +165,7 @@ public class CreateUserTests
         await dbA.SaveChangesAsync();
         // Actually tenants are in same underlying InMemory DB when dbName shared, so we need to add via one context
         // Simpler: add user in tenantA, then try to create same email in tenantB
-        dbA.Users.Add(new User
+        dbA.LegacyUsers.Add(new User
         {
             Id = Guid.NewGuid(),
             Email = "shared@test.com",

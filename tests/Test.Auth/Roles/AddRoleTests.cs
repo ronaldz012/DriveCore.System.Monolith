@@ -39,7 +39,7 @@ public class AddRoleTests
         Assert.True(result.IsSuccess);
         Assert.NotEqual(Guid.Empty, result.Value);
 
-        var savedRole = await dbContext.Roles
+        var savedRole = await dbContext.LegacyRoles
             .IgnoreQueryFilters()
             .Include(r => r.RoleFeaturePermissions)
             .FirstOrDefaultAsync(r => r.Id == result.Value);

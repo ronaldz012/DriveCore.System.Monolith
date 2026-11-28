@@ -16,7 +16,7 @@ public class GetRoleTests
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
         var roleId = Guid.NewGuid();
-        dbContext.Roles.Add(new Role
+        dbContext.LegacyRoles.Add(new Role
         {
             Id = roleId,
             Name = "Manager",
@@ -57,14 +57,14 @@ public class GetRoleTests
         var contextA = TestAuthDbContextFactory.CreateTenantContext(tenantAId);
         using (var dbA = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            dbA.Roles.Add(new Role { Id = roleAId, Name = "Role A" });
+            dbA.LegacyRoles.Add(new Role { Id = roleAId, Name = "Role A" });
             await dbA.SaveChangesAsync();
         }
 
         var contextB = TestAuthDbContextFactory.CreateTenantContext(tenantBId);
         using (var dbB = TestAuthDbContextFactory.Create(contextB, dbName))
         {
-            dbB.Roles.Add(new Role { Id = roleBId, Name = "Role B" });
+            dbB.LegacyRoles.Add(new Role { Id = roleBId, Name = "Role B" });
             await dbB.SaveChangesAsync();
         }
 
@@ -92,7 +92,7 @@ public class GetRoleTests
 
         using (var dbAll = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            var allRoles = await dbAll.Roles
+            var allRoles = await dbAll.LegacyRoles
                 .IgnoreQueryFilters()
                 .ToListAsync();
             Assert.Equal(2, allRoles.Count);
