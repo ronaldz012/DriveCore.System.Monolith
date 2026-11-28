@@ -1,27 +1,31 @@
 using Common.Utilities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Module.Auth.Application.UseCases.Roles.Create;
 using Module.Auth.Application.UseCases.Roles.GetById;
-using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Test.Auth.Roles;
 
 public class GetRoleTests
 {
     [Fact]
-    public async Task Execute_ShouldReturnRole_WhenFound()
+    public async Task Execute_ShouldReturnRole_WithClaims()
     {
         var tenantId = Guid.NewGuid();
         var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
         var roleId = Guid.NewGuid();
-        dbContext.LegacyRoles.Add(new Role
+        dbContext.Roles.Add(new AuthRole
         {
             Id = roleId,
             Name = "Manager",
-            Description = "Manager role",
+            NormalizedName = "MANAGER",
+            TenantId = tenantId,
         });
+        dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid> { RoleId = roleId, ClaimType = "permission", ClaimValue = "products.read" });
+        dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid> { RoleId = roleId, ClaimType = "permission", ClaimValue = "pos.create" });
         await dbContext.SaveChangesAsync();
 
         var sut = new GetRoleById(dbContext);
@@ -31,6 +35,9 @@ public class GetRoleTests
         Assert.NotNull(result.Value);
         Assert.Equal(roleId, result.Value.Id);
         Assert.Equal("Manager", result.Value.Name);
+        Assert.Equal(2, result.Value.Permissions.Count);
+        Assert.Contains("products.read", result.Value.Permissions);
+        Assert.Contains("pos.create", result.Value.Permissions);
     }
 
     [Fact]
@@ -57,14 +64,14 @@ public class GetRoleTests
         var contextA = TestAuthDbContextFactory.CreateTenantContext(tenantAId);
         using (var dbA = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            dbA.LegacyRoles.Add(new Role { Id = roleAId, Name = "Role A" });
+            dbA.Roles.Add(new AuthRole { Id = roleAId, Name = "Role A", NormalizedName = "ROLE A", TenantId = tenantAId });
             await dbA.SaveChangesAsync();
         }
 
         var contextB = TestAuthDbContextFactory.CreateTenantContext(tenantBId);
         using (var dbB = TestAuthDbContextFactory.Create(contextB, dbName))
         {
-            dbB.LegacyRoles.Add(new Role { Id = roleBId, Name = "Role B" });
+            dbB.Roles.Add(new AuthRole { Id = roleBId, Name = "Role B", NormalizedName = "ROLE B", TenantId = tenantBId });
             await dbB.SaveChangesAsync();
         }
 
@@ -92,7 +99,7 @@ public class GetRoleTests
 
         using (var dbAll = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            var allRoles = await dbAll.LegacyRoles
+            var allRoles = await dbAll.Roles
                 .IgnoreQueryFilters()
                 .ToListAsync();
             Assert.Equal(2, allRoles.Count);

@@ -5,15 +5,16 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Branches.CreateBranch;
+using Module.Auth.Application.UseCases.Tenant;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Infrastructure.Seeder;
 
 public class TenantSeeder(
     IAuthDbContext context,
     ITenantConnectionContext tenantConnectionContext,
-    CreateBranch createBranch,
-    IOptions<SeederSettings> seederSettings) : IDataSeeder
+    CreateBranch createBranch) : IDataSeeder
 {
     public int Order => 4;
 
@@ -40,25 +41,47 @@ public class TenantSeeder(
         tenantConnectionContext.DatabaseName = db.Name;
         tenantConnectionContext.Schema = db.Schema;
 
-        var passwordHash = BCrypt.Net.BCrypt.HashPassword(seederSettings.Value.AdminPassword);
+        // System roles (Owner + Administrador) and the plan's template roles,
+        // all with permission claims derived from the Feature catalog.
+        var features = await context.Features.ToListAsync();
+        var allClaims = SystemRoleFactory.AllPermissionsFromFeatures(features);
 
-        var ownerUser = new User
+        var ownerRole = SystemRoleFactory.Create(SystemRoleFactory.OwnerName, tenantId, allClaims);
+        var adminRole = SystemRoleFactory.Create(SystemRoleFactory.AdministradorName, tenantId, allClaims);
+        context.AuthRoles.Add(ownerRole);
+        context.AuthRoles.Add(adminRole);
+        context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(ownerRole.Id, allClaims));
+        context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(adminRole.Id, allClaims));
+
+        foreach (var roleTemplate in plan.DefaultRolesTemplate)
+        {
+            var role = SystemRoleFactory.Create(roleTemplate.Name, tenantId, []);
+            context.AuthRoles.Add(role);
+            context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(
+                role.Id,
+                SystemRoleFactory.PermissionsFromTemplate(roleTemplate)));
+        }
+
+        var ownerUser = new AuthUser
         {
             Id = ownerUserId,
-            Email = seederSettings.Value.AdminEmail,
-            Username = "admin",
+            UserName = "admin",
+            NormalizedUserName = "ADMIN",
+            Email = "admin@drivecore.com",
+            NormalizedEmail = "ADMIN@DRIVECORE.COM",
+            EmailConfirmed = true,
             FirstName = "Admin",
             LastName = "Admin",
-            PasswordHash = passwordHash,
-            Status = UserStatus.Ready,
+            Status = UserStatus.PendingPasswordSetup,
             IsActive = true,
-            Type = UserType.Owner,
-            CreatedAt = DateTime.UtcNow,
+            IsTenantOwner = true,
+            RoleId = ownerRole.Id,
             CreatedBy = ownerUserId,
             CreatedByName = "Admin Admin",
         };
+        context.AuthUsers.Add(ownerUser);
 
-        var tenant = Tenant.Create(tenantId, "default", db.Id, plan.Id, ownerUser, ownerUserId, "Admin Admin");
+        var tenant = Tenant.Create(tenantId, "default", db.Id, plan.Id, ownerUserId, ownerUserId, "Admin Admin");
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
@@ -88,10 +111,21 @@ public class TenantSeeder(
             throw new InvalidOperationException(
                 $"Seeding Secondary Branch failed: {secondaryBranchResult.Error?.Code} - {secondaryBranchResult.Error?.Message}");
 
-        foreach (var roleTemplate in plan.DefaultRolesTemplate)
+        // The owner sees every branch: no bypass exists anymore.
+        var branchIds = await context.Branches
+            .Where(b => b.TenantId == tenantId)
+            .Select(b => b.Id)
+            .ToListAsync();
+
+        foreach (var branchId in branchIds)
         {
-            var role = Role.CreateFromTemplate(roleTemplate, ownerUserId, "Admin Admin");
-            context.Roles.Add(role);
+            context.UserBranches.Add(new UserBranch
+            {
+                UserId = ownerUserId,
+                BranchId = branchId,
+                CreatedBy = ownerUserId,
+                CreatedByName = "Admin Admin",
+            });
         }
 
         await context.SaveChangesAsync();

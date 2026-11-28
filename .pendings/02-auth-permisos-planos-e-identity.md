@@ -1,10 +1,11 @@
 # Pendiente 02 — Simplificación total de autenticación/autorización (permisos planos + un rol por usuario + Microsoft Identity self-hosted)
 
-> Estado: **diseño completo, aprobado** — listo para implementar.
-> Prioridad: **magna**. Ventana: **fin de semana** (viernes desarrollar, sábado smoke en copia,
-> domingo migrar producción — el sábado es el día de más ventas, no se toca producción).
-> Migraciones: generar, NO aplicar salvo orden explícita del usuario.
-> Decidido con el usuario en conversación (nov 2026). Fase 2 (proveedor) se decide al final.
+> Estado: **fase 1 (M1+M2) aplicada y verificada en `test_update_feature`** ·
+> **fase 2a (switch de enforcement) completa en código** — pendiente aplicar M3 (`ExtendAuthUser`)
+> y smoke test · fase 2b (login Identity) pendiente.
+> Prioridad: **magna**. Migraciones: generar sin aplicar; el usuario aplica.
+> Modelo final tras revisión: permisos = **claims de Identity** (`AspNetRoleClaims`,
+> `ClaimType='permission'`, `"feature.action"`), NO text[] ni tabla Permission.
 
 ---
 
@@ -245,3 +246,32 @@ producción. NO intentar en una sola noche.
 - Clerk/Auth0 re-evaluación si el sistema crece a B2C masivo.
 - Email para reseteo de contraseñas (hasta entonces: token generado por el admin del tenant;
   Owner: contactar plataforma).
+
+---
+
+## 10. Registro de ejecución (nov 2026)
+
+### Slice 1 — modelo paralelo + M1/M2 ✅
+- Entidades `AuthUser : IdentityUser<Guid>` / `AuthRole : IdentityRole<Guid>` en `Domain/Entities/` (subcarpeta paralela; Domain se queda).
+- `AuthDbContext : IdentityDbContext<AuthUser, AuthRole, Guid>`; legacy como `LegacyUsers`/`LegacyRoles` con `ToTable` a las tablas físicas; `IAuthDbContext` implementado explícito → use cases intactos.
+- M1 `AddIdentityAuthTables` (schema puro) + M2 `MapLegacyAuthData` (backfill con `CASE u."Type"` para RoleId — un `COALESCE` habría dado Owner a todos — + guard `DO` que aborta si un no-owner recibe rol Owner). Aplicadas y verificadas en `test_update_feature`: owners 2=2, pares de branches 3=3, claims por rol exactos (Owner 32, Supervisor 21, Almacenero 11, Vendedor 8), contraseñas NULL.
+- Correcciones durante revisión: `RoleNameIndex` no-unique (roles se repiten por tenant); índice único `(RoleId, ClaimType, ClaimValue)` en claims; índices `TenantId` en AspNetUsers/AspNetRoles/UserBranches; FK policy documentada: `TenantId` nunca es FK (discriminador).
+- Permisos como **claims** (decisión del usuario sobre text[]): `AspNetRoleClaims` con `ClaimType='permission'`, un claim por string. Sin catálogo en código (archivo `Permissions.cs` eliminado a pedido).
+
+### Slice 2a — switch de enforcement ✅ (pendiente aplicar M3 + smoke)
+- `SessionStateService.BuildAsync`: un solo camino (AuthUser → rol → claims + `UserBranches`); rama admin y wildcard `"*"` eliminados. `Me` mantiene shape (permissions por branch = parte del claim sin el prefijo) + campo aditivo `TenantWidePermissions` (claims de admin, no gateados por branch).
+- Bypass de admin eliminado de `RequireFeatureFilter`; nuevo `RequirePermissionFilter` + `[RequirePermission("users.create")]` para admin controllers. `RequireUserTypeFilter`/`RequireUserTypeAttribute` ELIMINADOS.
+- Use cases reescritos al modelo nuevo: `CreateUser` (RoleId + BranchIds, sin Auth0, anti-escalada), `UpdateUser` (diff de branches, guarda anti-escalada, owner intocable, `InvalidateUser` — fix del bug de los 30 min), `UpdateUserStatus`, `GetUserDetails`, `GetAllUsers`, `UserIntegrationService`, `AddRole` (strings sueltos, validación mínima `feature.action`), `GetRoleById`, `GetRoles`.
+- ELIMINADOS: `CreateTenantAdmin`, `ToggleUserType` + endpoints (`PATCH /api/User/{id}/type`, `POST /api/User/tenant-admin`).
+- `CreateTenant` y `TenantSeeder` al modelo nuevo (SystemRoleFactory: Owner/Administrador derivan sus claims del catálogo `Features.AvailableActions`; el Owner recibe `UserBranches` porque ya no hay bypass).
+- `Tenant.OwnerUser` ahora apunta a `AuthUser` (FK a AspNetUsers, ids preservados).
+- M3 `ExtendAuthUser`: `AspNetUsers` + `FirstName`/`LastName`/`IsActive` con backfill desde `Users` legacy. **Generada, NO aplicada.**
+- Tests: reescritos (CreateUser 5, UpdateUser 7, AddRole 2, GetRoles 2, GetRole 3, CreateTenant 4). Suite: 185/185 (30 Auth, 102 Inv, 53 Sales), 0 warnings.
+
+### Caveats de la ventana 2a → 2b
+- Login sigue por Auth0 (`ExternalAuthId` contra tabla legacy). Usuarios creados durante esta ventana viven solo en AspNetUsers → no pueden loguearse hasta 2b.
+- DTOs de admin cambiaron de shape (breaking, deploy simultáneo pactado): `POST/PUT /api/User` (`RoleId` + `BranchIds`), `POST /api/Role` (lista de strings), `GetUsers`/`GetUserDetails` sin `IsAdmin`/`UserType`.
+- `GetAllUsers` con `Filter` usa `ILike` → no cubierto por tests InMemory (limitación conocida del proyecto).
+
+### Slice 2b — pendiente
+`AddIdentityCore` + cookies `.mitalla.net` + antiforgery + `POST /api/Auth/login|logout|password-setup` + muerte de Auth0 (JWKS/JWE/`ExternalAuthId`) + `TenantMiddleware` reducido (claims en cookie) + `Auth0Seeder` fuera + plataforma `[ApiKey]` para reseteo de owners.

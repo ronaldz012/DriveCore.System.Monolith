@@ -1,265 +1,273 @@
 using Common.Contracts.authentication;
-using Common.Utilities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Moq;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Users.UpdateUser;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Test.Auth.Users;
 
 public class UpdateUserTests
 {
-    private static ActorContext CreateActorContext()
-        => new(Guid.NewGuid(), Guid.NewGuid(), "Test User", Guid.Empty, []);
-
-    private static UpdateUser CreateSut(IAuthDbContext dbContext)
-        => new(dbContext);
-
-    private static (Guid TenantId, Guid BranchId, Guid RoleId, Guid UserId) Seed(IAuthDbContext dbContext, Guid tenantId)
+    private static (Guid RoleId, Guid ActorUserId) SeedActor(
+        IAuthDbContext dbContext, Guid tenantId, params string[] claims)
     {
-        var branchId = Guid.NewGuid();
         var roleId = Guid.NewGuid();
-        var userId = Guid.NewGuid();
-
-        var databaseId = Guid.NewGuid();
-        dbContext.TenantDatabases.Add(new TenantDataBase
+        dbContext.AuthRoles.Add(new AuthRole
         {
-            Id = databaseId, Name = "TestDB", Description = "Test", Schema = "test",
+            Id = roleId,
+            Name = "ActorRole",
+            NormalizedName = "ACTORROLE",
+            TenantId = tenantId,
         });
 
-        var planId = Guid.NewGuid();
-        dbContext.Plans.Add(new Plan { Id = planId, Name = "Basic", DefaultRolesTemplate = [] });
-
-        dbContext.Tenants.Add(new Tenant
+        foreach (var claim in claims)
         {
-            Id = tenantId, DisplayName = "Test", DataBaseId = databaseId, PlanId = planId, OwnerId = Guid.NewGuid(),
-        });
+            dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid>
+            {
+                RoleId = roleId,
+                ClaimType = "permission",
+                ClaimValue = claim,
+            });
+        }
 
-        dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow });
-        dbContext.Roles.Add(new Role { Id = roleId, Name = "Employee" });
-        dbContext.Users.Add(new User
+        var actorId = Guid.NewGuid();
+        dbContext.AuthUsers.Add(new AuthUser
         {
-            Id = userId,
-            Username = "Test-john",
-            Email = "john@test.com",
-            FirstName = "John",
-            LastName = "Doe",
-            Ci = "123",
-            Nationality = "US",
-            BirthDate = new DateTime(1990, 1, 1),
+            Id = actorId,
+            UserName = "actor@test.com",
+            Email = "actor@test.com",
+            FirstName = "Actor",
+            LastName = "User",
             Status = UserStatus.Ready,
             IsActive = true,
+            RoleId = roleId,
+            TenantId = tenantId,
         });
 
-        return (tenantId, branchId, roleId, userId);
+        return (roleId, actorId);
     }
 
-    [Fact]
-    public async Task Execute_ShouldUpdatePersonalData_AndReplaceBranchRoles()
+    private static Guid SeedRole(IAuthDbContext dbContext, Guid tenantId, params string[] claims)
     {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
+        var roleId = Guid.NewGuid();
+        dbContext.AuthRoles.Add(new AuthRole
+        {
+            Id = roleId,
+            Name = $"Role{roleId.ToString()[..8]}",
+            NormalizedName = $"ROLE{roleId.ToString()[..8]}",
+            TenantId = tenantId,
+        });
+
+        foreach (var claim in claims)
+        {
+            dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid>
+            {
+                RoleId = roleId,
+                ClaimType = "permission",
+                ClaimValue = claim,
+            });
+        }
+
+        return roleId;
+    }
+
+    private static Guid SeedUser(IAuthDbContext dbContext, Guid tenantId, Guid roleId, bool isTenantOwner = false)
+    {
+        var userId = Guid.NewGuid();
+        dbContext.AuthUsers.Add(new AuthUser
+        {
+            Id = userId,
+            UserName = $"user{userId.ToString()[..8]}@test.com",
+            Email = $"user{userId.ToString()[..8]}@test.com",
+            FirstName = "John",
+            LastName = "Doe",
+            Status = UserStatus.Ready,
+            IsActive = true,
+            IsTenantOwner = isTenantOwner,
+            RoleId = roleId,
+            TenantId = tenantId,
+        });
+        return userId;
+    }
+
+    private static UpdateUser CreateSut(IAuthDbContext dbContext, FakeSessionStateService? session = null)
+        => new(dbContext, session ?? new FakeSessionStateService());
+
+    [Fact]
+    public async Task Execute_ShouldUpdateProfile()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
-        var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        var branchId2 = Guid.NewGuid();
-        var roleId2 = Guid.NewGuid();
-        dbContext.Branches.Add(new Branch { Id = branchId2, Name = "Branch2", Place = "Y", PhoneNumber = "456", CreatedAt = DateTime.UtcNow });
-        dbContext.LegacyRoles.Add(new Role { Id = roleId2, Name = "Manager" });
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.update");
+        var userId = SeedUser(dbContext, tenantId, Guid.NewGuid());
         await dbContext.SaveChangesAsync();
 
         var sut = CreateSut(dbContext);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
-        var request = new UpdateUserRequest
+        var result = await sut.Execute(actor, userId, new UpdateUserRequest
         {
             FirstName = "Jane",
             LastName = "Smith",
-            Ci = "456",
-            Nationality = "UK",
-            BirthDate = new DateTime(1995, 5, 5),
-            BranchRoles =
-            [
-                new BranchRoleDto { BranchId = branchId2, RoleId = roleId2 },
-            ],
-        };
-
-        var result = await sut.Execute(CreateActorContext(), userId, request);
+        });
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(userId, result.Value.UserId);
-
-        var saved = await dbContext.LegacyUsers
-            .IgnoreQueryFilters()
-            .Include(u => u.UserBranchRoles)
-            .FirstAsync(u => u.Id == userId);
-
+        var saved = await dbContext.Users.IgnoreQueryFilters().FirstAsync(u => u.Id == userId);
         Assert.Equal("Jane", saved.FirstName);
         Assert.Equal("Smith", saved.LastName);
-        Assert.Equal("456", saved.Ci);
-        Assert.Equal("UK", saved.Nationality);
-        Assert.Equal(new DateTime(1995, 5, 5), saved.BirthDate);
-        Assert.NotNull(saved.UpdatedAt);
+    }
 
-        Assert.Single(saved.UserBranchRoles);
-        Assert.Equal(branchId2, saved.UserBranchRoles.First().BranchId);
-        Assert.Equal(roleId2, saved.UserBranchRoles.First().RoleId);
+    [Fact]
+    public async Task Execute_ShouldChangeRole_WhenActorHoldsItsPermissions()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read", "users.create");
+        var oldRoleId = SeedRole(dbContext, tenantId, "products.read");
+        var newRoleId = SeedRole(dbContext, tenantId, "products.read", "users.create");
+        var userId = SeedUser(dbContext, tenantId, oldRoleId);
+        await dbContext.SaveChangesAsync();
+
+        var sut = CreateSut(dbContext);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        var result = await sut.Execute(actor, userId, new UpdateUserRequest { RoleId = newRoleId });
+
+        Assert.True(result.IsSuccess);
+        var saved = await dbContext.Users.IgnoreQueryFilters().FirstAsync(u => u.Id == userId);
+        Assert.Equal(newRoleId, saved.RoleId);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldReturnError_WhenRoleExceedsActorPermissions()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read");
+        var oldRoleId = SeedRole(dbContext, tenantId, "products.read");
+        var newRoleId = SeedRole(dbContext, tenantId, "products.read", "users.create");
+        var userId = SeedUser(dbContext, tenantId, oldRoleId);
+        await dbContext.SaveChangesAsync();
+
+        var sut = CreateSut(dbContext);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        var result = await sut.Execute(actor, userId, new UpdateUserRequest { RoleId = newRoleId });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UpdateUserErrors.RoleExceedsActorPermissions, result.Error);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldReturnError_WhenTargetIsTenantOwner()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read", "users.create");
+        var ownerRoleId = SeedRole(dbContext, tenantId, "products.read");
+        var newRoleId = SeedRole(dbContext, tenantId, "products.read");
+        var ownerId = SeedUser(dbContext, tenantId, ownerRoleId, isTenantOwner: true);
+        await dbContext.SaveChangesAsync();
+
+        var sut = CreateSut(dbContext);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        var result = await sut.Execute(actor, ownerId, new UpdateUserRequest { RoleId = newRoleId });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UpdateUserErrors.CannotChangeTenantOwnerRole, result.Error);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldReplaceBranches()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.update");
+        var roleId = SeedRole(dbContext, tenantId, "products.read");
+        var userId = SeedUser(dbContext, tenantId, roleId);
+
+        var branch1 = Guid.NewGuid();
+        var branch2 = Guid.NewGuid();
+        var branch3 = Guid.NewGuid();
+
+        dbContext.Branches.Add(new Branch { Id = branch1, Name = "B1", Place = "X", PhoneNumber = "1", CreatedAt = DateTime.UtcNow, TenantId = tenantId });
+        dbContext.Branches.Add(new Branch { Id = branch2, Name = "B2", Place = "X", PhoneNumber = "2", CreatedAt = DateTime.UtcNow, TenantId = tenantId });
+        dbContext.Branches.Add(new Branch { Id = branch3, Name = "B3", Place = "X", PhoneNumber = "3", CreatedAt = DateTime.UtcNow, TenantId = tenantId });
+        dbContext.UserBranches.Add(new UserBranch { UserId = userId, BranchId = branch1, TenantId = tenantId });
+        dbContext.UserBranches.Add(new UserBranch { UserId = userId, BranchId = branch2, TenantId = tenantId });
+        await dbContext.SaveChangesAsync();
+
+        var sut = CreateSut(dbContext);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        // keep branch1, drop branch2, add branch3
+        var result = await sut.Execute(actor, userId, new UpdateUserRequest
+        {
+            BranchIds = [branch1, branch3],
+        });
+
+        Assert.True(result.IsSuccess);
+        var saved = await dbContext.UserBranches.IgnoreQueryFilters()
+            .Where(ub => ub.UserId == userId)
+            .ToListAsync();
+
+        Assert.Equal(2, saved.Count);
+        Assert.Contains(saved, ub => ub.BranchId == branch1);
+        Assert.Contains(saved, ub => ub.BranchId == branch3);
+        Assert.DoesNotContain(saved, ub => ub.BranchId == branch2);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldInvalidateSession()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.update");
+        var roleId = SeedRole(dbContext, tenantId, "products.read");
+        var userId = SeedUser(dbContext, tenantId, roleId);
+        await dbContext.SaveChangesAsync();
+
+        var session = new FakeSessionStateService();
+        var sut = CreateSut(dbContext, session);
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        var result = await sut.Execute(actor, userId, new UpdateUserRequest { FirstName = "Jane" });
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, session.InvalidateUserCalls);
     }
 
     [Fact]
     public async Task Execute_ShouldReturnError_WhenUserNotFound()
     {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.update");
+        await dbContext.SaveChangesAsync();
+
         var sut = CreateSut(dbContext);
-        var request = new UpdateUserRequest
-        {
-            FirstName = "Jane",
-            LastName = "Smith",
-            BranchRoles = [new BranchRoleDto { BranchId = Guid.NewGuid(), RoleId = Guid.NewGuid() }],
-        };
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
-        var result = await sut.Execute(CreateActorContext(), Guid.NewGuid(), request);
+        var result = await sut.Execute(actor, Guid.NewGuid(), new UpdateUserRequest { FirstName = "Jane" });
 
+        Assert.False(result.IsSuccess);
         Assert.Equal(UpdateUserErrors.UserNotFound, result.Error);
-    }
-
-    [Fact]
-    public async Task Execute_ShouldReturnError_WhenBranchNotFound()
-    {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
-        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
-
-        var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        await dbContext.SaveChangesAsync();
-
-        var sut = CreateSut(dbContext);
-        var request = new UpdateUserRequest
-        {
-            FirstName = "Jane",
-            LastName = "Smith",
-            BranchRoles = [new BranchRoleDto { BranchId = Guid.NewGuid(), RoleId = roleId }],
-        };
-
-        var result = await sut.Execute(CreateActorContext(), userId, request);
-
-        Assert.Equal(UpdateUserErrors.BranchesNotFound, result.Error);
-    }
-
-    [Fact]
-    public async Task Execute_ShouldReturnError_WhenRoleNotFound()
-    {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
-        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
-
-        var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        await dbContext.SaveChangesAsync();
-
-        var sut = CreateSut(dbContext);
-        var request = new UpdateUserRequest
-        {
-            FirstName = "Jane",
-            LastName = "Smith",
-            BranchRoles = [new BranchRoleDto { BranchId = branchId, RoleId = Guid.NewGuid() }],
-        };
-
-        var result = await sut.Execute(CreateActorContext(), userId, request);
-
-        Assert.Equal(UpdateUserErrors.RolesNotFound, result.Error);
-    }
-
-    [Fact]
-    public async Task Execute_ShouldMixKeepRemoveAndAdd()
-    {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
-        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
-
-        var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        var branch2 = Guid.NewGuid();
-        var role2 = Guid.NewGuid();
-        var branch3 = Guid.NewGuid();
-        var role3 = Guid.NewGuid();
-        dbContext.Branches.Add(new Branch { Id = branch2, Name = "B2", Place = "Y", PhoneNumber = "456", CreatedAt = DateTime.UtcNow });
-        dbContext.Branches.Add(new Branch { Id = branch3, Name = "B3", Place = "Z", PhoneNumber = "789", CreatedAt = DateTime.UtcNow });
-        dbContext.LegacyRoles.Add(new Role { Id = role2, Name = "Manager" });
-        dbContext.LegacyRoles.Add(new Role { Id = role3, Name = "Viewer" });
-
-        var user = dbContext.LegacyUsers.Local.First(u => u.Id == userId);
-        user.UserBranchRoles =
-        [
-            new UserBranchRole { UserId = userId, BranchId = branchId, RoleId = roleId },
-            new UserBranchRole { UserId = userId, BranchId = branch2, RoleId = role2 },
-        ];
-        await dbContext.SaveChangesAsync();
-
-        var sut = CreateSut(dbContext);
-
-        var request = new UpdateUserRequest
-        {
-            FirstName = "John",
-            LastName = "Doe",
-            BranchRoles =
-            [
-                new BranchRoleDto { BranchId = branchId, RoleId = roleId },   // keep
-                new BranchRoleDto { BranchId = branch3, RoleId = role3 },     // add
-            ],
-        };
-
-        var result = await sut.Execute(CreateActorContext(), userId, request);
-
-        Assert.True(result.IsSuccess);
-
-        var saved = await dbContext.LegacyUsers
-            .IgnoreQueryFilters()
-            .Include(u => u.UserBranchRoles)
-            .FirstAsync(u => u.Id == userId);
-
-        Assert.Equal(2, saved.UserBranchRoles.Count);
-        Assert.Contains(saved.UserBranchRoles, r => r.BranchId == branchId && r.RoleId == roleId);
-        Assert.Contains(saved.UserBranchRoles, r => r.BranchId == branch3 && r.RoleId == role3);
-    }
-
-    [Fact]
-    public async Task Execute_ShouldOnlyUpdateProvidedFields_WhenOthersAreNull()
-    {
-        var tenantContext = TestAuthDbContextFactory.CreateTenantContext();
-        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
-
-        var (tenantId, branchId, roleId, userId) = Seed(dbContext, tenantContext.TenantId!.Value);
-        var user = dbContext.LegacyUsers.Local.First(u => u.Id == userId);
-        user.UserBranchRoles =
-        [
-            new UserBranchRole { UserId = userId, BranchId = branchId, RoleId = roleId },
-        ];
-        await dbContext.SaveChangesAsync();
-
-        var sut = CreateSut(dbContext);
-
-        var request = new UpdateUserRequest
-        {
-            FirstName = "Jane",
-            LastName = null,
-            Ci = null,
-            Nationality = null,
-            BirthDate = null,
-            BranchRoles = null,
-        };
-
-        var result = await sut.Execute(CreateActorContext(), userId, request);
-
-        Assert.True(result.IsSuccess);
-
-        var saved = await dbContext.LegacyUsers
-            .IgnoreQueryFilters()
-            .Include(u => u.UserBranchRoles)
-            .FirstAsync(u => u.Id == userId);
-
-        Assert.Equal("Jane", saved.FirstName);
-        Assert.Equal("Doe", saved.LastName);
-        Assert.Equal("123", saved.Ci);
-        Assert.Equal("US", saved.Nationality);
-        Assert.Equal(new DateTime(1990, 1, 1), saved.BirthDate);
-        Assert.Single(saved.UserBranchRoles);
-        Assert.Equal(branchId, saved.UserBranchRoles.First().BranchId);
     }
 }

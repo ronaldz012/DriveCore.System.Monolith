@@ -56,6 +56,9 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
     // seeders are untouched by the DbSet rename above.
     DbSet<User> IAuthDbContext.Users => LegacyUsers;
     DbSet<Role> IAuthDbContext.Roles => LegacyRoles;
+    DbSet<AuthUser> IAuthDbContext.AuthUsers => Users;
+    DbSet<AuthRole> IAuthDbContext.AuthRoles => Roles;
+    DbSet<IdentityRoleClaim<Guid>> IAuthDbContext.RoleClaims => RoleClaims;
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {

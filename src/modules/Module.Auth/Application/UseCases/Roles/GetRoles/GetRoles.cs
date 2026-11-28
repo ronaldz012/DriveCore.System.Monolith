@@ -8,12 +8,12 @@ public class GetRoles(IAuthDbContext context)
 {
     public async Task<Result<List<RoleListItemDto>>> Execute()
     {
-        return await context.Roles
+        return await context.AuthRoles
+            .OrderBy(x => x.Name)
             .Select(x => new RoleListItemDto
             {
                 Id = x.Id,
-                Name = x.Name,
-                Description = x.Description,
+                Name = x.Name ?? string.Empty,
             })
             .ToListAsync();
     }

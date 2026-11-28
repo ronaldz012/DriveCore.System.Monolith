@@ -32,8 +32,6 @@ public class RequireFeatureFilter(
         var session = sessionResult.Value;
         var user = userResult.Value;
 
-        if (session.User.IsAdmin) return;
-
         if (!multiBranch && user.BranchIds.Count > 1)
         {
             context.Result = new ObjectResult(new

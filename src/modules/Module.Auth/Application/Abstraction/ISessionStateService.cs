@@ -19,5 +19,6 @@ public interface ISessionStateService
     Result<bool> HasPermission(string feature, string permission);
 
     void Invalidate(string externalAuthId);
+    void InvalidateUser(Guid userId);
     void InvalidateTenant(Guid tenantId);
 }

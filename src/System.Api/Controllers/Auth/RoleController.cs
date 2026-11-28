@@ -1,12 +1,11 @@
+
 using System.Api.Attributes;
 using System.Api.Result;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Module.Auth.Application.UseCases.Roles;
 using Module.Auth.Application.UseCases.Roles.GetById;
 using Module.Auth.Application.UseCases.Roles.Create;
-using Module.Auth.Domain;
 
 namespace System.Api.Controllers.Auth
 {
@@ -14,11 +13,12 @@ namespace System.Api.Controllers.Auth
     [ApiController]
     [Tags("Authentication | Roles")]
     [Authorize]
-    [RequireUserType(UserType.TenantAdmin)]
+    [RequirePermission("roles.read")]
     public class RoleController(RoleUseCases roleUseCases) : ControllerBase
     {
 
         [HttpPost]
+        [RequirePermission("roles.manage")]
         public async Task<IActionResult> Post([FromBody] CreateRoleDto dto)
         {
             return await roleUseCases.AddRole.Execute(dto)

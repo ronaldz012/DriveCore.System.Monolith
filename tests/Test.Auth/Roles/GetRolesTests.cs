@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Module.Auth.Application.UseCases.Roles.GetRoles;
-using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Test.Auth.Roles;
 
@@ -16,15 +16,15 @@ public class GetRolesTests
         var contextA = TestAuthDbContextFactory.CreateTenantContext(tenantAId);
         using (var dbA = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            dbA.LegacyRoles.Add(new Role { Name = "Admin" });
-            dbA.LegacyRoles.Add(new Role { Name = "Manager" });
+            dbA.Roles.Add(new AuthRole { Name = "Admin", NormalizedName = "ADMIN" });
+            dbA.Roles.Add(new AuthRole { Name = "Manager", NormalizedName = "MANAGER" });
             await dbA.SaveChangesAsync();
         }
 
         var contextB = TestAuthDbContextFactory.CreateTenantContext(tenantBId);
         using (var dbB = TestAuthDbContextFactory.Create(contextB, dbName))
         {
-            dbB.LegacyRoles.Add(new Role { Name = "Viewer" });
+            dbB.Roles.Add(new AuthRole { Name = "Viewer", NormalizedName = "VIEWER" });
             await dbB.SaveChangesAsync();
         }
 
@@ -51,7 +51,7 @@ public class GetRolesTests
 
         using (var dbAll = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            var allRoles = await dbAll.LegacyRoles
+            var allRoles = await dbAll.Roles
                 .IgnoreQueryFilters()
                 .ToListAsync();
             Assert.Equal(3, allRoles.Count);

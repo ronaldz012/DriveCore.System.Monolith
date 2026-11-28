@@ -10,11 +10,15 @@ namespace Module.Auth.Domain.Entities;
 public class AuthUser : IdentityUser<Guid>, IMustHaveTenant, ICreatedAt, ICreatedBy
 {
     public Guid TenantId { get; set; }
+    public string FirstName { get; set; } = string.Empty;
+    public string LastName { get; set; } = string.Empty;
     public UserStatus Status { get; set; } = UserStatus.PendingPasswordSetup;
+    public bool IsActive { get; set; } = true;
     public bool IsTenantOwner { get; set; }
     public Guid RoleId { get; set; }
 
     public AuthRole Role { get; set; } = null!;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public Guid CreatedBy { get; set; }
     public string CreatedByName { get; set; } = string.Empty;
