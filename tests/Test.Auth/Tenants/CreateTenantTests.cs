@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Tenant.Create;
 using Module.Auth.Domain;
+using Module.Auth.Infrastructure.Persistence;
 using Moq;
 
 namespace Test.Auth.Tenants;
@@ -195,11 +196,12 @@ public class CreateTenantTests
         Assert.Equal(savedBranch.Id, membership.BranchId);
     }
 
-    private static CreateTenant CreateSut(IAuthDbContext dbContext, ITenantConnectionContext tenantConnectionContext)
+    private static CreateTenant CreateSut(AuthDbContext dbContext, ITenantConnectionContext tenantConnectionContext)
     {
         return new CreateTenant(
             dbContext,
             tenantConnectionContext,
+            TestUserManager.Create(dbContext),
             Mock.Of<IDefaultCatalogProvisioner>(),
             Mock.Of<ILogger<CreateTenant>>());
     }

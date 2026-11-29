@@ -9,7 +9,7 @@ namespace System.Api.Controllers.Auth
     [ApiController]
     [Tags("Admin | Features")]
     [ApiKey]
-    public class FeatureController(FeatureUseCases featureUseCases) : ControllerBase
+        public class FeatureController(FeatureUseCases featureUseCases) : ControllerBase
     {
         [HttpPost]
         public async Task<IActionResult> AddFeature([FromBody] CreateFeatureDto dto)

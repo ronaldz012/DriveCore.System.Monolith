@@ -6,7 +6,7 @@ namespace Module.Auth.Application.Abstraction;
 
 public interface ISessionStateService
 {
-    Task<Result<AuthenticatedSessionDto>> AuthenticateByExternalIdAsync(string externalAuthId);
+    Task<Result<AuthenticatedSessionDto>> AuthenticateByUserIdAsync(Guid userId);
     Result<SessionStateDto> GetSessionAsync();
     Result<ActorContext> GetActorContext();
 
@@ -18,7 +18,6 @@ public interface ISessionStateService
     /// </summary>
     Result<bool> HasPermission(string feature, string permission);
 
-    void Invalidate(string externalAuthId);
     void InvalidateUser(Guid userId);
     void InvalidateTenant(Guid tenantId);
 }

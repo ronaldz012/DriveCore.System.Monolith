@@ -62,5 +62,15 @@ namespace System.Api.Controllers.Auth
         {
             return await userUserCases.GetUserDetails.Execute(id).ToValueOrProblemDetails();
         }
+
+        [HttpPost("{id:guid}/password-reset")]
+        [RequirePermission("users.password_reset")]
+        public async Task<IActionResult> GeneratePasswordResetToken([FromRoute] Guid id)
+        {
+            var actorResult = currentUser.GetActorContext();
+            if (!actorResult.IsSuccess) return actorResult.ToValueOrProblemDetails();
+            return await userUserCases.GeneratePasswordResetToken.Execute(actorResult.Value, id)
+                .ToValueOrProblemDetails();
+        }
     }
 }

@@ -1,6 +1,7 @@
 using Common.Contracts.authentication;
 using Common.Contracts.Seeder;
 using Common.Services;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
@@ -14,7 +15,9 @@ namespace Module.Auth.Infrastructure.Seeder;
 public class TenantSeeder(
     IAuthDbContext context,
     ITenantConnectionContext tenantConnectionContext,
-    CreateBranch createBranch) : IDataSeeder
+    CreateBranch createBranch,
+    UserManager<AuthUser> userManager,
+    IOptions<SeederSettings> seederSettings) : IDataSeeder
 {
     public int Order => 4;
 
@@ -66,20 +69,28 @@ public class TenantSeeder(
         {
             Id = ownerUserId,
             UserName = "admin",
-            NormalizedUserName = "ADMIN",
             Email = "admin@drivecore.com",
-            NormalizedEmail = "ADMIN@DRIVECORE.COM",
             EmailConfirmed = true,
             FirstName = "Admin",
             LastName = "Admin",
-            Status = UserStatus.PendingPasswordSetup,
             IsActive = true,
+            LockoutEnabled = true,
             IsTenantOwner = true,
             RoleId = ownerRole.Id,
             CreatedBy = ownerUserId,
             CreatedByName = "Admin Admin",
+            // Dev seed logs in directly; migrated users go through the
+            // password-setup flow (their hashes were never portable).
+            Status = UserStatus.Ready,
         };
-        context.AuthUsers.Add(ownerUser);
+
+        // UserManager sets SecurityStamp/ConcurrencyStamp, normalizes and
+        // hashes the password — manual entity creation leaves the stamps NULL
+        // and Identity blows up at login.
+        var created = await userManager.CreateAsync(ownerUser, seederSettings.Value.AdminPassword);
+        if (!created.Succeeded)
+            throw new InvalidOperationException(
+                $"Seeding owner user failed: {string.Join(", ", created.Errors.Select(e => e.Description))}");
 
         var tenant = Tenant.Create(tenantId, "default", db.Id, plan.Id, ownerUserId, ownerUserId, "Admin Admin");
         context.Tenants.Add(tenant);
@@ -111,23 +122,8 @@ public class TenantSeeder(
             throw new InvalidOperationException(
                 $"Seeding Secondary Branch failed: {secondaryBranchResult.Error?.Code} - {secondaryBranchResult.Error?.Message}");
 
-        // The owner sees every branch: no bypass exists anymore.
-        var branchIds = await context.Branches
-            .Where(b => b.TenantId == tenantId)
-            .Select(b => b.Id)
-            .ToListAsync();
-
-        foreach (var branchId in branchIds)
-        {
-            context.UserBranches.Add(new UserBranch
-            {
-                UserId = ownerUserId,
-                BranchId = branchId,
-                CreatedBy = ownerUserId,
-                CreatedByName = "Admin Admin",
-            });
-        }
-
+        // Branch access: the owner gets every branch automatically — createBranch
+        // assigns the creator (no bypass exists anymore).
         await context.SaveChangesAsync();
     }
 }

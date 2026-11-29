@@ -197,7 +197,12 @@ public class AuthDbContext(DbContextOptions<AuthDbContext> options, ITenantConne
                 .HasForeignKey(u => u.RoleId)
                 .OnDelete(DeleteBehavior.Restrict);
 
-            e.HasQueryFilter(u => u.TenantId == tenantConnectionContext.TenantId);
+            // When no tenant is resolved yet (login, password setup), users of
+            // every tenant are visible — that is the whole point of the flow.
+            // Every post-authentication query keeps the tenant filter.
+            e.HasQueryFilter(u =>
+                tenantConnectionContext.TenantId == null ||
+                u.TenantId == tenantConnectionContext.TenantId);
         });
 
         modelBuilder.Entity<AuthRole>(e =>

@@ -34,18 +34,17 @@ public class TenantMiddleware(RequestDelegate next)
             return;
         }
 
-        // El JWT de Auth0 identifica al usuario por su "sub" (= ExternalAuthId, ej. auth0|...)
-        var externalAuthId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                             ?? context.User.FindFirst("sub")?.Value;
+        // The session cookie identifies the user by its id (NameIdentifier).
+        var userIdClaim = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
-        if (string.IsNullOrEmpty(externalAuthId))
+        if (!Guid.TryParse(userIdClaim, out var userId))
         {
             await WriteProblemDetails(context, StatusCodes.Status401Unauthorized,
-                ErrorCode.Unauthorized, "Invalid token: missing subject claim");
+                ErrorCode.Unauthorized, "Invalid session: missing subject claim");
             return;
         }
 
-        var result = await sessionState.AuthenticateByExternalIdAsync(externalAuthId);
+        var result = await sessionState.AuthenticateByUserIdAsync(userId);
 
         if (!result.IsSuccess)
         {

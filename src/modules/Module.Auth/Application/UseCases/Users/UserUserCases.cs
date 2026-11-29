@@ -5,4 +5,5 @@ public record UserUserCases(
     CreateUser.CreateUser CreateUser,
     UpdateUserStatus.UpdateUserStatus UpdateUserStatus,
     UpdateUser.UpdateUser UpdateUser,
-    GetUserDetails.GetUserDetails GetUserDetails);
+    GetUserDetails.GetUserDetails GetUserDetails,
+    GeneratePasswordResetToken.GeneratePasswordResetToken GeneratePasswordResetToken);

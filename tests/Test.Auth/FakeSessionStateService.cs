@@ -10,7 +10,7 @@ public class FakeSessionStateService : ISessionStateService
 {
     public int InvalidateUserCalls;
 
-    public Task<Result<AuthenticatedSessionDto>> AuthenticateByExternalIdAsync(string externalAuthId)
+    public Task<Result<AuthenticatedSessionDto>> AuthenticateByUserIdAsync(Guid userId)
         => Task.FromResult<Result<AuthenticatedSessionDto>>(
             new Error(ErrorCode.Unauthorized, "No session in tests"));
 
@@ -21,8 +21,6 @@ public class FakeSessionStateService : ISessionStateService
         => new Error(ErrorCode.Unauthorized, "No session in tests");
 
     public Result<bool> HasPermission(string feature, string permission) => false;
-
-    public void Invalidate(string externalAuthId) { }
 
     public void InvalidateUser(Guid userId) => InvalidateUserCalls++;
 

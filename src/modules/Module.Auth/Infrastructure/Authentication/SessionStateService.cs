@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Infrastructure.Authentication;
 
@@ -19,27 +20,26 @@ public class SessionStateService(
     private static readonly MemoryCacheEntryOptions CacheOpts =
         new MemoryCacheEntryOptions().SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
 
-    private static string Key(string externalAuthId) => $"session_state:{externalAuthId}";
     private static string UserKey(Guid userId) => $"session_state:user:{userId}";
 
-    public async Task<Result<AuthenticatedSessionDto>> AuthenticateByExternalIdAsync(string externalAuthId)
+    public async Task<Result<AuthenticatedSessionDto>> AuthenticateByUserIdAsync(Guid userId)
     {
         // Cached (shared across requests)? Hydrate _session and return.
-        if (cache.TryGetValue(Key(externalAuthId), out AuthenticatedSessionDto? cached) && cached is not null)
+        if (cache.TryGetValue(UserKey(userId), out AuthenticatedSessionDto? cached) && cached is not null)
         {
             _session = cached;
             return cached;
         }
 
-        // Slice 2a: authentication still resolves through the legacy Users row
-        // (Auth0 linkage lives there). Authorization — roles, permissions and
-        // branch access — is already resolved from the new Identity tables.
-        var user = await context.Users
+        // The tenant is not resolved yet at this point, so the user lookup
+        // crosses tenants on purpose (the AuthUser query filter allows it when
+        // the tenant context is null).
+        var user = await context.AuthUsers
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(u => u.ExternalAuthId == externalAuthId);
+            .FirstOrDefaultAsync(u => u.Id == userId);
 
         if (user is null)
-            return new Error(ErrorCode.NotFound, "No user is linked to this external account");
+            return new Error(ErrorCode.NotFound, "User not found");
 
         if (!user.IsActive)
             return new Error(ErrorCode.Unauthorized, "User account is inactive");
@@ -58,13 +58,10 @@ public class SessionStateService(
             Session = session,
             Schema = tenant.TenantDataBase.Schema,
             DatabaseName = tenant.TenantDataBase.Name,
-            ExternalAuthId = externalAuthId
+            UserId = userId
         };
 
-        // Dual key: by external id (this lookup) and by user id (so admin
-        // use cases can invalidate a session they only know by user id).
-        cache.Set(Key(externalAuthId), authenticatedSession, CacheOpts);
-        cache.Set(UserKey(user.Id), authenticatedSession, CacheOpts);
+        cache.Set(UserKey(userId), authenticatedSession, CacheOpts);
 
         _session = authenticatedSession;
 
@@ -143,12 +140,6 @@ public class SessionStateService(
             .ToList();
     }
 
-    public void Invalidate(string externalAuthId)
-    {
-        cache.Remove(Key(externalAuthId));
-        _session = null;
-    }
-
     public void InvalidateUser(Guid userId)
     {
         cache.Remove(UserKey(userId));
@@ -160,15 +151,16 @@ public class SessionStateService(
         _session = null;
     }
 
-    private async Task<SessionStateDto> BuildAsync(User user, Tenant tenant)
+    private async Task<SessionStateDto> BuildAsync(AuthUser user, Tenant tenant)
     {
         var userDetail = new UserDetailResponse
         {
             Id = user.Id,
-            Username = user.Username,
+            Username = user.UserName ?? string.Empty,
             Email = user.Email,
-            IsAdmin = user.IsAdmin,
-            UserType = (int)user.Type,
+            // The front keeps a single "admin-ish" flag; with the bypass gone,
+            // real gating is the tenantWidePermissions list.
+            IsAdmin = user.IsTenantOwner,
             FirstName = user.FirstName,
             LastName = user.LastName,
             TenantId = user.TenantId,
@@ -178,27 +170,17 @@ public class SessionStateService(
         // One authorization path for everyone: the role's claims. Owners and
         // administrators pass because their roles carry the full claim set,
         // not because of a bypass.
-        var authUser = await context.AuthUsers
+        string roleName = await context.AuthRoles
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(u => u.Id == user.Id);
+            .Where(r => r.Id == user.RoleId)
+            .Select(r => r.Name)
+            .FirstOrDefaultAsync() ?? string.Empty;
 
-        List<string> claims = [];
-        string roleName = string.Empty;
-
-        if (authUser is not null)
-        {
-            roleName = await context.AuthRoles
-                .IgnoreQueryFilters()
-                .Where(r => r.Id == authUser.RoleId)
-                .Select(r => r.Name)
-                .FirstOrDefaultAsync() ?? string.Empty;
-
-            claims = await context.RoleClaims
-                .IgnoreQueryFilters()
-                .Where(rc => rc.RoleId == authUser.RoleId && rc.ClaimType == "permission")
-                .Select(rc => rc.ClaimValue!)
-                .ToListAsync();
-        }
+        var claims = await context.RoleClaims
+            .IgnoreQueryFilters()
+            .Where(rc => rc.RoleId == user.RoleId && rc.ClaimType == "permission")
+            .Select(rc => rc.ClaimValue!)
+            .ToListAsync();
 
         // Feature metadata for the business claims (the feature key is the
         // part of the claim before the dot).

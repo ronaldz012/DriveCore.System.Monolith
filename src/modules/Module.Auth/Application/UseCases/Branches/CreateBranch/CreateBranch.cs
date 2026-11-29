@@ -3,6 +3,7 @@ using Common.Utilities;
 using Microsoft.EntityFrameworkCore;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Application.UseCases.Branches.CreateBranch;
 
@@ -38,6 +39,17 @@ public class CreateBranch(IAuthDbContext context)
         newBranch.AllowedFeatureKeys = branchFeatureKeys;
 
         context.Branches.Add(newBranch);
+
+        // No bypass exists anymore: whoever creates a branch gets access to
+        // it, otherwise even the owner would not see their own new branch.
+        context.UserBranches.Add(new UserBranch
+        {
+            UserId = ctx.UserId,
+            BranchId = newBranch.Id,
+            CreatedBy = ctx.UserId,
+            CreatedByName = ctx.FullName,
+        });
+
         await context.SaveChangesAsync();
 
         return new BranchCreatedResponse

@@ -87,7 +87,7 @@ public class CreateUserTests
         dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow, TenantId = tenantId });
         await dbContext.SaveChangesAsync();
 
-        var sut = new CreateUser(dbContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
         var actor = new ActorContext(tenantId, actorId, "Actor User", branchId, [branchId]);
 
         var request = new CreateUserRequest
@@ -151,7 +151,7 @@ public class CreateUserTests
         });
         await dbContext.SaveChangesAsync();
 
-        var sut = new CreateUser(dbContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
         var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
         var result = await sut.Execute(actor, new CreateUserRequest
@@ -176,7 +176,7 @@ public class CreateUserTests
         var (_, actorId) = SeedActor(dbContext, tenantId, "users.create");
         await dbContext.SaveChangesAsync();
 
-        var sut = new CreateUser(dbContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
         var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
         var result = await sut.Execute(actor, new CreateUserRequest
@@ -204,7 +204,7 @@ public class CreateUserTests
         var roleId = SeedRole(dbContext, tenantId, "products.read");
         await dbContext.SaveChangesAsync();
 
-        var sut = new CreateUser(dbContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
         var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
         var result = await sut.Execute(actor, new CreateUserRequest
@@ -233,7 +233,7 @@ public class CreateUserTests
         var roleId = SeedRole(dbContext, tenantId, "products.read", "users.create");
         await dbContext.SaveChangesAsync();
 
-        var sut = new CreateUser(dbContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
         var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
         var result = await sut.Execute(actor, new CreateUserRequest

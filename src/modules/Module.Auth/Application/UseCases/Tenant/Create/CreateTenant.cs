@@ -1,8 +1,8 @@
 using Common.Contracts.authentication;
 using Common.Contracts.inventory;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
 using Module.Auth.Domain.Entities;
@@ -14,6 +14,7 @@ using global::Common.Utilities;
 public class CreateTenant(
     IAuthDbContext context,
     ITenantConnectionContext tenantConnectionContext,
+    UserManager<AuthUser> userManager,
     IDefaultCatalogProvisioner catalogProvisioner,
     ILogger<CreateTenant> logger)
 {
@@ -66,20 +67,25 @@ public class CreateTenant(
             {
                 Id = ownerUserId,
                 UserName = request.OwnerEmail.Trim(),
-                NormalizedUserName = request.OwnerEmail.Trim().ToUpperInvariant(),
                 Email = request.OwnerEmail.Trim(),
-                NormalizedEmail = request.OwnerEmail.Trim().ToUpperInvariant(),
                 EmailConfirmed = true,
                 FirstName = request.OwnerUserName,
                 LastName = string.Empty,
                 Status = UserStatus.PendingPasswordSetup,
                 IsActive = true,
+                LockoutEnabled = true,
                 IsTenantOwner = true,
                 RoleId = ownerRole.Id,
                 CreatedBy = ownerUserId,
                 CreatedByName = request.OwnerUserName,
             };
-            context.AuthUsers.Add(ownerUser);
+
+            // UserManager normalizes and sets the security stamps; manual
+            // creation would leave them NULL and break the first login.
+            var ownerCreated = await userManager.CreateAsync(ownerUser);
+            if (!ownerCreated.Succeeded)
+                return new Error(ErrorCode.InternalError,
+                    "Failed to create the owner user: " + string.Join(", ", ownerCreated.Errors.Select(e => e.Description)));
 
             var tenant = global::Module.Auth.Domain.Tenant.Create(tenantId, request.DisplayName, db.Id, plan.Id, ownerUserId, ownerUserId, request.OwnerUserName);
             context.Tenants.Add(tenant);
