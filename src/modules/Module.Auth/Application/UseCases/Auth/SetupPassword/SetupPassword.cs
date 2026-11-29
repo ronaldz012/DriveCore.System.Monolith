@@ -35,6 +35,11 @@ public class SetupPassword(
             return SetupPasswordErrors.InvalidToken;
         }
 
+        // A user who just proved account ownership (via the admin token) is
+        // not left waiting out an ongoing lockout.
+        user.AccessFailedCount = 0;
+        user.LockoutEnd = null;
+
         user.Status = UserStatus.Ready;
         await context.SaveChangesAsync();
 

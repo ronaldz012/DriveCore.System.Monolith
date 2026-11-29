@@ -102,7 +102,7 @@ POST /api/Auth/password-setup
 → 400 "El enlace de configuración es inválido o ha expirado."   (token malo/vencido)
 ```
 
-Regla de password (defaults de Identity): mínimo 8 caracteres, con mayúscula, minúscula, dígito y símbolo (ej. `Rescue@2026`).
+Regla de password: mínimo 8 caracteres, con una mayúscula, una minúscula y un número — SIN símbolos (ej. `Pacoewq21`).
 
 ### 3.4 Día del corte — de dónde salen los tokens
 

@@ -100,7 +100,13 @@ public static class SharedDependencyInjection
          {
              options.Lockout.MaxFailedAccessAttempts = 5;
              options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(10);
+             // POS-friendly policy: length + upper + lower + digit. Symbols
+             // removed on purpose — staff never remembers them.
              options.Password.RequiredLength = 8;
+             options.Password.RequireUppercase = true;
+             options.Password.RequireLowercase = true;
+             options.Password.RequireDigit = true;
+             options.Password.RequireNonAlphanumeric = false;
              options.User.RequireUniqueEmail = true;
          })
              .AddRoles<AuthRole>()
