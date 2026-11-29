@@ -312,3 +312,35 @@ producción. NO intentar en una sola noche.
 - Ensayo punta a punta del runbook del domingo sobre `test_update_feature`:
   ApiKey rescue (owner+vendedora) → política de password rechaza débil → login owner →
   Me con branches+tenantWide → login vendedora → Me con sus 8 permisos exactos.
+
+### Pre-deploy (nov 2026) — ajustes finales del runbook
+- **Password policy relajada**: 8 + mayúscula + minúscula + dígito, **sin símbolos**
+  (defaults de Identity traían símbolo — los usuarios de POS nunca lo recuerdan).
+- **`SetupPassword` limpia el lockout** (AccessFailedCount/LockoutEnd): quien probó
+  ownership con el token del admin no espera una ventana de bloqueo ajena.
+- **DataProtection: default, sin configurar** (decisión del usuario): keys en
+  `~/.aspnet/DataProtectionKeys` del usuario del servicio systemd — auto-gestionadas,
+  sobreviven publishes. Único cuidado: no cambiar el usuario del servicio.
+- Sesión: 7 días deslizantes.
+- Lockout: 5 intentos / 10 min, temporal (auto-desbloqueo), sesiones activas intocables.
+
+## Runbook del cutover (domingo)
+0. Commit+push de todo; generar ApiKey real (`openssl rand -base64 32`, como env var).
+1. Backup: `pg_dump <db_prod> > backup_pre_auth_$(date +%F).sql`
+2. VPS: `git pull`
+3. Update DB (sin downtime, el build viejo ignora las tablas nuevas) — CON --connection
+   explícito a producción (el appsettings del repo apunta a DEV):
+   `dotnet ef database update --project ../modules/Module.Auth/Module.Auth.csproj
+     --startup-project System.Api.csproj --context AuthDbContext --connection "<prod>"`
+4. `dotnet publish` + verificar appsettings de deploy: ConnectionStrings PROD,
+   agregar `Cookie.Domain=".mitalla.net"` + `Cors.Origins=["https://app.mitalla.net"]`,
+   MANTENER sección Auth0 (seguro del rollback), SystemApiKey por env var del unit.
+5. `systemctl restart` (cutover) + deploy frontend Fase 1 el mismo minuto.
+6. Rescate: `POST /api/system/User/set-password` (ApiKey) del owner → owner loguea →
+   `POST /api/User/{id}/password-reset` (curl) para el resto → cada usuario hace
+   password-setup desde el front.
+7. Verificación: Me owner (branches+tenantWide) · Me vendedor (permisos exactos) ·
+   venta real en POS · recepción/transferencia · logout/login.
+8. Rollback: redeploy build viejo + frontend viejo; tablas nuevas se quedan; Auth0 vivo.
+9. Post-cutover: regla CF `/api/Auth/login` (10 req/min/IP → challenge) · borrar Auth0
+   del appsettings + decommission + rotar token M2M · M5 drop legacy tras días estables.
