@@ -1,10 +1,11 @@
 # Pendiente 02 — Simplificación total de autenticación/autorización (permisos planos + un rol por usuario + Microsoft Identity self-hosted)
 
-> Estado: **diseño completo, aprobado** — listo para implementar.
-> Prioridad: **magna**. Ventana: **fin de semana** (viernes desarrollar, sábado smoke en copia,
-> domingo migrar producción — el sábado es el día de más ventas, no se toca producción).
-> Migraciones: generar, NO aplicar salvo orden explícita del usuario.
-> Decidido con el usuario en conversación (nov 2026). Fase 2 (proveedor) se decide al final.
+> Estado: **fase 1 (M1+M2) aplicada y verificada en `test_update_feature`** ·
+> **fase 2a (switch de enforcement) completa en código** — pendiente aplicar M3 (`ExtendAuthUser`)
+> y smoke test · fase 2b (login Identity) pendiente.
+> Prioridad: **magna**. Migraciones: generar sin aplicar; el usuario aplica.
+> Modelo final tras revisión: permisos = **claims de Identity** (`AspNetRoleClaims`,
+> `ClaimType='permission'`, `"feature.action"`), NO text[] ni tabla Permission.
 
 ---
 
@@ -54,6 +55,12 @@ public static class Permissions
 ```
 
 - **El estándar de facto** (Casbin, K8s): `resource.action`.
+- **2 niveles, SIN capa de módulo**: los feature keys ya son únicos a nivel global
+  ("products", "pos", "sales") — el prefijo de módulo sería redundancia. El módulo queda
+  como **metadato de `Feature`** (menú del front + filtro Warehouse del
+  `BranchFeatureKeysResolver`), nunca en el string. Colisión futura ("reports" en dos
+  módulos) → se califica el feature key (`inv_reports`), no se agrega capa a todos.
+  Se conservan los feature keys actuales → `AllowedFeatureKeys` y `[RequireFeature]` intactos.
 - Display names en la constante, no en DB. Un endpoint serializa el catálogo para el front.
 - Integridad: los use cases validan contra `Permissions.All` — sin FK que obligue a migrar
   el catálogo con cada acción nueva.
@@ -239,3 +246,69 @@ producción. NO intentar en una sola noche.
 - Clerk/Auth0 re-evaluación si el sistema crece a B2C masivo.
 - Email para reseteo de contraseñas (hasta entonces: token generado por el admin del tenant;
   Owner: contactar plataforma).
+
+---
+
+## 10. Registro de ejecución (nov 2026)
+
+### Slice 1 — modelo paralelo + M1/M2 ✅
+- Entidades `AuthUser : IdentityUser<Guid>` / `AuthRole : IdentityRole<Guid>` en `Domain/Entities/` (subcarpeta paralela; Domain se queda).
+- `AuthDbContext : IdentityDbContext<AuthUser, AuthRole, Guid>`; legacy como `LegacyUsers`/`LegacyRoles` con `ToTable` a las tablas físicas; `IAuthDbContext` implementado explícito → use cases intactos.
+- M1 `AddIdentityAuthTables` (schema puro) + M2 `MapLegacyAuthData` (backfill con `CASE u."Type"` para RoleId — un `COALESCE` habría dado Owner a todos — + guard `DO` que aborta si un no-owner recibe rol Owner). Aplicadas y verificadas en `test_update_feature`: owners 2=2, pares de branches 3=3, claims por rol exactos (Owner 32, Supervisor 21, Almacenero 11, Vendedor 8), contraseñas NULL.
+- Correcciones durante revisión: `RoleNameIndex` no-unique (roles se repiten por tenant); índice único `(RoleId, ClaimType, ClaimValue)` en claims; índices `TenantId` en AspNetUsers/AspNetRoles/UserBranches; FK policy documentada: `TenantId` nunca es FK (discriminador).
+- Permisos como **claims** (decisión del usuario sobre text[]): `AspNetRoleClaims` con `ClaimType='permission'`, un claim por string. Sin catálogo en código (archivo `Permissions.cs` eliminado a pedido).
+
+### Slice 2a — switch de enforcement ✅ (pendiente aplicar M3 + smoke)
+- `SessionStateService.BuildAsync`: un solo camino (AuthUser → rol → claims + `UserBranches`); rama admin y wildcard `"*"` eliminados. `Me` mantiene shape (permissions por branch = parte del claim sin el prefijo) + campo aditivo `TenantWidePermissions` (claims de admin, no gateados por branch).
+- Bypass de admin eliminado de `RequireFeatureFilter`; nuevo `RequirePermissionFilter` + `[RequirePermission("users.create")]` para admin controllers. `RequireUserTypeFilter`/`RequireUserTypeAttribute` ELIMINADOS.
+- Use cases reescritos al modelo nuevo: `CreateUser` (RoleId + BranchIds, sin Auth0, anti-escalada), `UpdateUser` (diff de branches, guarda anti-escalada, owner intocable, `InvalidateUser` — fix del bug de los 30 min), `UpdateUserStatus`, `GetUserDetails`, `GetAllUsers`, `UserIntegrationService`, `AddRole` (strings sueltos, validación mínima `feature.action`), `GetRoleById`, `GetRoles`.
+- ELIMINADOS: `CreateTenantAdmin`, `ToggleUserType` + endpoints (`PATCH /api/User/{id}/type`, `POST /api/User/tenant-admin`).
+- `CreateTenant` y `TenantSeeder` al modelo nuevo (SystemRoleFactory: Owner/Administrador derivan sus claims del catálogo `Features.AvailableActions`; el Owner recibe `UserBranches` porque ya no hay bypass).
+- `Tenant.OwnerUser` ahora apunta a `AuthUser` (FK a AspNetUsers, ids preservados).
+- M3 `ExtendAuthUser`: `AspNetUsers` + `FirstName`/`LastName`/`IsActive` con backfill desde `Users` legacy. **Generada, NO aplicada.**
+- Tests: reescritos (CreateUser 5, UpdateUser 7, AddRole 2, GetRoles 2, GetRole 3, CreateTenant 4). Suite: 185/185 (30 Auth, 102 Inv, 53 Sales), 0 warnings.
+
+### Caveats de la ventana 2a → 2b
+- Login sigue por Auth0 (`ExternalAuthId` contra tabla legacy). Usuarios creados durante esta ventana viven solo en AspNetUsers → no pueden loguearse hasta 2b.
+- DTOs de admin cambiaron de shape (breaking, deploy simultáneo pactado): `POST/PUT /api/User` (`RoleId` + `BranchIds`), `POST /api/Role` (lista de strings), `GetUsers`/`GetUserDetails` sin `IsAdmin`/`UserType`.
+- `GetAllUsers` con `Filter` usa `ILike` → no cubierto por tests InMemory (limitación conocida del proyecto).
+
+### Slice 2b — pendiente
+`AddIdentityCore` + cookies `.mitalla.net` + antiforgery + `POST /api/Auth/login|logout|password-setup` + muerte de Auth0 (JWKS/JWE/`ExternalAuthId`) + `TenantMiddleware` reducido (claims en cookie) + `Auth0Seeder` fuera + plataforma `[ApiKey]` para reseteo de owners.
+
+### Slice 2b — login Identity self-hosted ✅ (smoke punta a punta OK)
+- `AddIdentityCore<AuthUser>` (lockout 5/10min, RequireUniqueEmail) + `AddSignInManager` + token providers; roles de Identity no usados (link = `AuthUser.RoleId`).
+- Cookies: `AddIdentityCookies` con `SameAsRequest`, `SameSite=Lax`, `Domain` desde `Cookie:Domain` (".mitalla.net" en prod, "" en dev), 401/403 en vez de redirects, sliding 8h. Claims: `AppClaimsPrincipalFactory` agrega `tenantId` a la cookie.
+- Query filter de AuthUser permite tenant-null (login/setup cruzan tenants a propósito); no afecta queries post-auth.
+- Endpoints: `POST /api/Auth/login|logout|password-setup`, `GET /api/Auth/antiforgery`, `POST /api/User/{id}/password-reset` (gated `users.password_reset`, con anti-escalada).
+- CSRF: middleware propio (`AntiforgeryMiddleware`) — `IAntiforgery.ValidateRequestAsync` en métodos no-safe, ApiKey excluido; los filtros MVC no existen sin Razor (falló el primer intento, documentado).
+- Auth0 muerto: JWKS/JWE/JwtBearer fuera de Program.cs, `IAuth0ProvisioningService`/`Auth0ProvisioningService`/`Auth0Seeder`/`Auth0Settings` eliminados, hack cookie→Bearer fuera, `SessionStateService.AuthenticateByUserIdAsync` (perfil desde AuthUser), `UserDetailResponse` sin `UserType`.
+- CORS ahora lee `Cors:Origins` (vacío = allow-all para dev; prod: ["https://app.mitalla.net"]).
+- **Bug cazado por el smoke**: usuarios creados manualmente quedaban con SecurityStamp NULL → UserManager.CreateAsync en CreateUser/CreateTenant/TenantSeeder (normaliza, stamps, hash).
+- Smoke real (DB descartable): health, antiforgery, login OK/incorrecto/setup-required, cookie de sesión, `Me` completo (Owner, 6 features PointOfSale / 3 Warehouse por AllowedFeatureKeys, 10 tenant-wide, plan usage), logout invalida, reset-token → password-setup → login con nueva clave. Todo 200/401/400 según esperado.
+- Suite: 185/185, 0 warnings. Pendiente del usuario: smoke en `test_update_feature` + frontend.
+
+### Slice 2c — rescate por plataforma ✅ (cierra el runbook del cutover)
+- `POST /api/system/User/set-password` `[ApiKey]` (route siguiendo Feature/Tenant):
+  setea contraseña directamente (RemovePassword+AddPassword), limpia lockout
+  (AccessFailedCount/LockoutEnd) y `Status → Ready`. Cross-tenant por diseño.
+  Es el bootstrap del owner el día del corte Y el mecanismo permanente de rescate
+  (reemplaza la idea del SQL manual y la del token-vía-plataforma).
+- Tests: 5 (set+lockout+status, replace de existente, not found, inactive, política de
+  password — PasswordValidator alineado con producción en TestUserManager).
+- Política de password: defaults de Identity (8 + mayúscula + dígito + símbolo).
+- Doc frontend: `.pendings/03-frontend-migracion-auth.md` (dos fases; §3.4 = endpoint).
+- Suite: 190/190 (35 Auth, 102 Inv, 53 Sales).
+
+### Slice 2c (cont.) — gap del owner migrado + M4 ✅
+- **Gap cazado en el ensayo**: los owners/TenantAdmins migrados no tenían `UserBranchRole`
+  (el bypass viejo los saltaba) → M2 no les creó `UserBranches` → el owner nuevo veía 0
+  branches. Fix: **M4 `GrantSystemRoleBranchAccess`** (data-only, idempotente) — usuarios
+  con rol OWNER/ADMINISTRADOR reciben `UserBranches` por cada branch de su tenant.
+  Aplicada y verificada en `test_update_feature` (owner ve Oruro con 3 features
+  inventory-only y Campero con 6 — el filtro por AllowedFeatureKeys funciona completo).
+- `CreateBranch` ahora **auto-asigna la branch al creador** (sin bypass, si no ni el owner
+  vería su propia branch nueva). `TenantSeeder` perdió su loop manual (duplicaría PK).
+- Ensayo punta a punta del runbook del domingo sobre `test_update_feature`:
+  ApiKey rescue (owner+vendedora) → política de password rechaza débil → login owner →
+  Me con branches+tenantWide → login vendedora → Me con sus 8 permisos exactos.

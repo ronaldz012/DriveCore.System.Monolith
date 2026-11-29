@@ -9,17 +9,12 @@ public class CreateUserRequest
 
     [Required, MinLength(3)]
     public string FirstName { get; set; } = string.Empty;
+
     [Required, MinLength(3)]
     public string LastName { get; set; } = string.Empty;
-    public string Ci { get; set; } = string.Empty;
-    public string Nationality { get; set; } = string.Empty;
-    public DateTime BirthDate { get; set; } = DateTime.MinValue;
-    
-    public IEnumerable<UserBranchRoleDto> BranchRoles { get; set; } = [];
-    
-}
-public class UserBranchRoleDto
-{
-    public Guid BranchId { get; set; }
+
+    [Required]
     public Guid RoleId { get; set; }
+
+    public List<Guid> BranchIds { get; set; } = [];
 }

@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Module.Auth.Application.UseCases.Roles.GetRoles;
-using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Test.Auth.Roles;
 
@@ -16,15 +16,15 @@ public class GetRolesTests
         var contextA = TestAuthDbContextFactory.CreateTenantContext(tenantAId);
         using (var dbA = TestAuthDbContextFactory.Create(contextA, dbName))
         {
-            dbA.Roles.Add(new Role { Name = "Admin" });
-            dbA.Roles.Add(new Role { Name = "Manager" });
+            dbA.Roles.Add(new AuthRole { Name = "Admin", NormalizedName = "ADMIN" });
+            dbA.Roles.Add(new AuthRole { Name = "Manager", NormalizedName = "MANAGER" });
             await dbA.SaveChangesAsync();
         }
 
         var contextB = TestAuthDbContextFactory.CreateTenantContext(tenantBId);
         using (var dbB = TestAuthDbContextFactory.Create(contextB, dbName))
         {
-            dbB.Roles.Add(new Role { Name = "Viewer" });
+            dbB.Roles.Add(new AuthRole { Name = "Viewer", NormalizedName = "VIEWER" });
             await dbB.SaveChangesAsync();
         }
 

@@ -1,6 +1,7 @@
 using Common.Contracts.authentication;
 using Common.Contracts.branches;
 using Common.Contracts.Seeder;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,12 +23,10 @@ using Module.Auth.Application.UseCases.TenantDatabases.Get;
 using Module.Auth.Application.UseCases.TenantDatabases.GetById;
 using Module.Auth.Application.UseCases.Users;
 using Module.Auth.Application.UseCases.Users.CreateUser;
-using Module.Auth.Application.UseCases.Users.CreateTenantAdmin;
 using Module.Auth.Application.UseCases.Users.GetAllUsers;
 using Module.Auth.Application.UseCases.Users.UpdateUserStatus;
 using Module.Auth.Application.UseCases.Users.UpdateUser;
 using Module.Auth.Application.UseCases.Users.GetUserDetails;
-using Module.Auth.Application.UseCases.Users.ToggleUserType;
 using Module.Auth.Infrastructure.Authentication;
 using Module.Auth.Infrastructure.Branches;
 using Module.Auth.Infrastructure.Databases;
@@ -36,6 +35,8 @@ using Module.Auth.Infrastructure.Seeder;
 using Module.Auth.Application.UseCases.Roles.GetById;
 using Module.Auth.Application.UseCases.Roles.Create;
 using Module.Auth.Application.UseCases.Roles.GetRoles;
+using Module.Auth.Application.UseCases.Users.GeneratePasswordResetToken;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth;
 
@@ -69,11 +70,16 @@ public static class SharedDependencyInjection
          services.AddScoped<UserUserCases>()
                  .AddScoped<GetAllUsers>()
                  .AddScoped<CreateUser>()
-                 .AddScoped<CreateTenantAdmin>()
                  .AddScoped<UpdateUserStatus>()
                  .AddScoped<UpdateUser>()
                  .AddScoped<GetUserDetails>()
-                 .AddScoped<ToggleUserType>();
+                 .AddScoped<GeneratePasswordResetToken>();
+
+         // Authentication flow (Identity cookies)
+         services.AddScoped<Module.Auth.Application.UseCases.Auth.Login.Login>()
+                 .AddScoped<Module.Auth.Application.UseCases.Auth.Logout.Logout>()
+                 .AddScoped<Module.Auth.Application.UseCases.Auth.SetupPassword.SetupPassword>()
+                 .AddScoped<Module.Auth.Application.UseCases.Auth.SetPasswordByPlatform.SetPasswordByPlatform>();
 
          services.AddScoped<TenantDatabaseUseCases>()
              .AddScoped<GetTenantDatabases>()
@@ -87,22 +93,25 @@ public static class SharedDependencyInjection
          IConfigurationSection authSettingsSection = configuration.GetSection(AuthenticationSettings.SectionName);
          services.Configure<AuthenticationSettings>(authSettingsSection);
 
-         services.AddOptions<Auth0Settings>()
-             .Bind(configuration.GetSection(Auth0Settings.SectionName))
-             .Validate(s => !string.IsNullOrWhiteSpace(s.Domain), "Auth0:Domain is required")
-             .Validate(s => !string.IsNullOrWhiteSpace(s.Audience), "Auth0:Audience is required")
-             .Validate(s => !string.IsNullOrWhiteSpace(s.SpaClientSecret), "Auth0:SpaClientSecret is required for JWE decryption")
-             .Validate(s => !string.IsNullOrWhiteSpace(s.Connection), "Auth0:Connection is required")
-             .Validate(s => !string.IsNullOrWhiteSpace(s.M2M.StaticAccessToken) || (!string.IsNullOrWhiteSpace(s.M2M.ClientId) && !string.IsNullOrWhiteSpace(s.M2M.ClientSecret)), "Auth0:M2M:ClientId and ClientSecret are required when StaticAccessToken is empty")
-             .ValidateOnStart();
+         // ── ASP.NET Core Identity (authentication only) ───────────────
+         // Cookie schemes live in System.Api (host-level: domain config).
+         // Roles of Identity are NOT used: the user-role link is AuthUser.RoleId.
+         services.AddIdentityCore<AuthUser>(options =>
+         {
+             options.Lockout.MaxFailedAccessAttempts = 5;
+             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(10);
+             options.Password.RequiredLength = 8;
+             options.User.RequireUniqueEmail = true;
+         })
+             .AddRoles<AuthRole>()
+             .AddEntityFrameworkStores<AuthDbContext>()
+             .AddSignInManager()
+             .AddDefaultTokenProviders();
+
+         services.AddScoped<IUserClaimsPrincipalFactory<AuthUser>, AppClaimsPrincipalFactory>();
 
          IConfigurationSection projectInfoSection = configuration.GetSection(ProjectInfo.SectionName);
          services.Configure<ProjectInfo>(projectInfoSection);
-
-         services.AddHttpClient<IAuth0ProvisioningService, Auth0ProvisioningService>(client =>
-         {
-             client.Timeout = TimeSpan.FromSeconds(30);
-         });
 
          services.AddScoped<IAuthDbContext>(sp =>
              sp.GetRequiredService<AuthDbContext>());
@@ -114,12 +123,11 @@ public static class SharedDependencyInjection
 
          services.AddScoped<IDbConnectionTester, DbConnectionTester>();
          services.AddScoped<ITenantDatabaseResolver, TenantDatabaseResolverService>();
-         
+
          services.AddScoped<IDataSeeder, TenantDataBaseSeeder>()
              .AddScoped<IDataSeeder, FeatureSeeder>()
              .AddScoped<IDataSeeder, PlanSeeder>()
-             .AddScoped<IDataSeeder, TenantSeeder>()
-             .AddScoped<IDataSeeder, Auth0Seeder>();
+             .AddScoped<IDataSeeder, TenantSeeder>();
 
         services.AddScoped<ITenantConnectionContext, TenantConnectionContext>();
 
@@ -132,5 +140,5 @@ public static class SharedDependencyInjection
 
          return services;
     }
-    
+
 }

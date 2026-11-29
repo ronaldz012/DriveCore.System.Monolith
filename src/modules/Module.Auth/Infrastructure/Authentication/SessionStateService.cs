@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Infrastructure.Authentication;
 
@@ -19,24 +20,26 @@ public class SessionStateService(
     private static readonly MemoryCacheEntryOptions CacheOpts =
         new MemoryCacheEntryOptions().SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
 
-    private static string Key(string externalAuthId) => $"session_state:{externalAuthId}";
+    private static string UserKey(Guid userId) => $"session_state:user:{userId}";
 
-    public async Task<Result<AuthenticatedSessionDto>> AuthenticateByExternalIdAsync(string externalAuthId)
+    public async Task<Result<AuthenticatedSessionDto>> AuthenticateByUserIdAsync(Guid userId)
     {
-        // 1. Buscar en la caché (compartida entre requests). Si está, hidratar _session y devolver.
-        if (cache.TryGetValue(Key(externalAuthId), out AuthenticatedSessionDto? cached) && cached is not null)
+        // Cached (shared across requests)? Hydrate _session and return.
+        if (cache.TryGetValue(UserKey(userId), out AuthenticatedSessionDto? cached) && cached is not null)
         {
             _session = cached;
             return cached;
         }
 
-        // 2. No está cacheado: armar la sesión desde la DB.
-        var user = await context.Users
+        // The tenant is not resolved yet at this point, so the user lookup
+        // crosses tenants on purpose (the AuthUser query filter allows it when
+        // the tenant context is null).
+        var user = await context.AuthUsers
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(u => u.ExternalAuthId == externalAuthId);
+            .FirstOrDefaultAsync(u => u.Id == userId);
 
         if (user is null)
-            return new Error(ErrorCode.NotFound, "No user is linked to this external account");
+            return new Error(ErrorCode.NotFound, "User not found");
 
         if (!user.IsActive)
             return new Error(ErrorCode.Unauthorized, "User account is inactive");
@@ -55,10 +58,10 @@ public class SessionStateService(
             Session = session,
             Schema = tenant.TenantDataBase.Schema,
             DatabaseName = tenant.TenantDataBase.Name,
-            ExternalAuthId = externalAuthId
+            UserId = userId
         };
 
-        cache.Set(Key(externalAuthId), authenticatedSession, CacheOpts);
+        cache.Set(UserKey(userId), authenticatedSession, CacheOpts);
 
         _session = authenticatedSession;
 
@@ -97,7 +100,11 @@ public class SessionStateService(
             return new Error(ErrorCode.Unauthorized, "Session is not hydrated");
 
         var session = _session.Session;
-        if (session.User.IsAdmin) return true;
+
+        // Tenant-wide permissions (users/roles/branches/tenants) are not tied
+        // to a branch — a single claim lookup decides them.
+        if (session.TenantWidePermissions.Contains($"{feature}.{permission}"))
+            return true;
 
         var branchIds = ResolveRequestedBranchIds();
         if (branchIds.Count == 0)
@@ -111,7 +118,7 @@ public class SessionStateService(
 
             var allowed = branch.Features.Any(f =>
                 f.Key == feature &&
-                (f.Permissions.Contains("*") || f.Permissions.Contains(permission)));
+                f.Permissions.Contains(permission));
 
             if (!allowed)
                 return false;
@@ -133,9 +140,9 @@ public class SessionStateService(
             .ToList();
     }
 
-    public void Invalidate(string externalAuthId)
+    public void InvalidateUser(Guid userId)
     {
-        cache.Remove(Key(externalAuthId));
+        cache.Remove(UserKey(userId));
         _session = null;
     }
 
@@ -144,100 +151,100 @@ public class SessionStateService(
         _session = null;
     }
 
-    private async Task<SessionStateDto> BuildAsync(User user, Tenant tenant)
+    private async Task<SessionStateDto> BuildAsync(AuthUser user, Tenant tenant)
     {
         var userDetail = new UserDetailResponse
         {
             Id = user.Id,
-            Username = user.Username,
+            Username = user.UserName ?? string.Empty,
             Email = user.Email,
-            IsAdmin = user.IsAdmin,
-            UserType = (int)user.Type,
+            // The front keeps a single "admin-ish" flag; with the bypass gone,
+            // real gating is the tenantWidePermissions list.
+            IsAdmin = user.IsTenantOwner,
             FirstName = user.FirstName,
             LastName = user.LastName,
             TenantId = user.TenantId,
             IsActive = user.IsActive,
         };
 
-        List<PermissionsByBranchDto> branches;
+        // One authorization path for everyone: the role's claims. Owners and
+        // administrators pass because their roles carry the full claim set,
+        // not because of a bypass.
+        string roleName = await context.AuthRoles
+            .IgnoreQueryFilters()
+            .Where(r => r.Id == user.RoleId)
+            .Select(r => r.Name)
+            .FirstOrDefaultAsync() ?? string.Empty;
 
-        if (user.Type is UserType.TenantAdmin or UserType.Owner)
-        {
-            var planFeatures = await context.Features
-                .Where(f => tenant.Plan.AllowedFeatureKeys.Contains(f.Key))
-                .ToListAsync();
+        var claims = await context.RoleClaims
+            .IgnoreQueryFilters()
+            .Where(rc => rc.RoleId == user.RoleId && rc.ClaimType == "permission")
+            .Select(rc => rc.ClaimValue!)
+            .ToListAsync();
 
-            branches = tenant.Branches
-                .Where(b => b.IsActive)
-                .Select(branch => new PermissionsByBranchDto
-                {
-                    BranchId = branch.Id,
-                    BranchName = branch.Name,
-                    Role = "Admin",
-                    Features = planFeatures
-                        .Where(f => branch.AllowedFeatureKeys.Contains(f.Key))
-                        .OrderBy(f => f.Module)
-                        .Select(f => new SessionFeatureDto
-                        {
-                            Key = f.Key,
-                            DisplayName = f.DisplayName,
-                            Route = f.Route,
-                            Icon = f.Icon,
-                            Module = f.Module.ToString().ToLower(),
-                            IsMenu = f.IsMenu,
-                            Permissions = ["*"]
-                        })
-                        .ToList()
-                }).ToList();
-        }
-        else
-        {
-            var rawPermissions = await context.UserBranchRoles
-                .IgnoreQueryFilters()
-                .AsSplitQuery()
-                .Where(ubr => ubr.UserId == user.Id && ubr.TenantId == user.TenantId)
-                .Select(ubr => new
-                {
-                    ubr.BranchId,
-                    BranchName = ubr.Branch.Name,
-                    AllowedFeatureKeys = ubr.Branch.AllowedFeatureKeys,
-                    RoleName = ubr.Role.Name,
-                    Features = ubr.Role.RoleFeaturePermissions.Select(rfp => new
-                    {
-                        rfp.FeatureKey,
-                        rfp.Feature.IsMenu,
-                        rfp.Feature.DisplayName,
-                        rfp.Feature.Module,
-                        rfp.Feature.Route,
-                        rfp.Feature.Icon,
-                        rfp.Permissions
-                    }).ToList()
-                })
-                .ToListAsync();
+        // Feature metadata for the business claims (the feature key is the
+        // part of the claim before the dot).
+        var businessFeatureKeys = claims
+            .Select(c => c.Split('.')[0])
+            .Distinct()
+            .ToList();
 
-            branches = rawPermissions.Select(b => new PermissionsByBranchDto
+        var features = await context.Features
+            .Where(f => businessFeatureKeys.Contains(f.Key))
+            .ToDictionaryAsync(f => f.Key);
+
+        // Tenant-wide claims are those whose feature key has no Feature row
+        // (users/roles/branches/tenants — administration, not business).
+        var tenantWide = claims
+            .Where(c => !features.ContainsKey(c.Split('.')[0]))
+            .ToList();
+
+        var branches = await context.UserBranches
+            .IgnoreQueryFilters()
+            .Where(ub => ub.UserId == user.Id && ub.DeletedAt == null)
+            .Select(ub => new
             {
-                BranchId = b.BranchId,
-                BranchName = b.BranchName,
-                Role = b.RoleName,
-                Features = b.Features
-                    .Where(f => b.AllowedFeatureKeys.Contains(f.FeatureKey))
-                    .OrderBy(f => f.Module)
-                    .Select(f => new SessionFeatureDto
+                ub.BranchId,
+                BranchName = ub.Branch.Name,
+                AllowedFeatureKeys = ub.Branch.AllowedFeatureKeys
+            })
+            .ToListAsync();
+
+        var branchDtos = branches.Select(b =>
+        {
+            // Claims of this branch's features, action part only — the Me
+            // contract keeps the pre-2a shape ("read", "create", ...).
+            var featureDtos = claims
+                .Where(c => features.ContainsKey(c.Split('.')[0]))
+                .Where(c => b.AllowedFeatureKeys.Contains(c.Split('.')[0]))
+                .GroupBy(c => c.Split('.')[0])
+                .Select(g =>
+                {
+                    var f = features[g.Key];
+                    return new SessionFeatureDto
                     {
-                        Key = f.FeatureKey,
+                        Key = f.Key,
                         DisplayName = f.DisplayName,
                         Route = f.Route,
                         Icon = f.Icon,
                         Module = f.Module.ToString().ToLower(),
                         IsMenu = f.IsMenu,
-                        Permissions = f.Permissions
-                    })
-                    .ToList()
-            }).ToList();
-        }
+                        Permissions = g.Select(c => c.Split('.')[1]).ToList()
+                    };
+                })
+                .OrderBy(f => f.Module)
+                .ToList();
 
-        var activeUsers = await context.Users.IgnoreQueryFilters()
+            return new PermissionsByBranchDto
+            {
+                BranchId = b.BranchId,
+                BranchName = b.BranchName,
+                Role = roleName,
+                Features = featureDtos
+            };
+        }).ToList();
+
+        var activeUsers = await context.AuthUsers.IgnoreQueryFilters()
             .CountAsync(u => u.TenantId == tenant.Id && u.IsActive);
 
         var activeBranches = await context.Branches.IgnoreQueryFilters()
@@ -252,6 +259,6 @@ public class SessionStateService(
             activeBranches
         );
 
-        return new SessionStateDto(userDetail, branches, tenantPlan);
+        return new SessionStateDto(userDetail, branchDtos, tenantPlan, tenantWide);
     }
 }

@@ -1,15 +1,13 @@
 using System.Api.Middlewares;
 using System.Api.Result;
-using System.Text;
 using System.Threading.RateLimiting;
 using Common;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.IdentityModel.Protocols;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
-using Microsoft.IdentityModel.Tokens;
 using Common.Contracts.Seeder;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Module.Auth;
+using Module.Auth.Domain.Entities;
 using Module.Inventory;
 using Module.Sales;
 using System.Infrastructure;
@@ -34,17 +32,16 @@ builder.Services.AddOpenApi(options =>
         new() { Url = "http://localhost:5264" }
     ];
 
-    // 1. Definir el esquema de seguridad para el Token JWT
+    // Session cookie + X-Branch-Id are the two entry points of the API.
     document.Components ??= new Microsoft.OpenApi.Models.OpenApiComponents();
-    document.Components.SecuritySchemes.Add("Bearer", new()
+    document.Components.SecuritySchemes.Add("Session", new()
     {
-      Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
-      Scheme = "Bearer",
-      BearerFormat = "JWT",
-      Description = "Introduce tu token JWT sin la palabra 'Bearer'"
+      Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
+      In = Microsoft.OpenApi.Models.ParameterLocation.Cookie,
+      Name = "Identity.Application",
+      Description = "Cookie de sesión establecida por POST /api/Auth/login"
     });
 
-    // 2. Definir el esquema de seguridad para el X-Branch-Id
     document.Components.SecuritySchemes.Add("BranchId", new()
     {
       Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
@@ -53,11 +50,10 @@ builder.Services.AddOpenApi(options =>
       Description = "IDs de sucursal separados por coma (ej: 1,2,3)"
     });
 
-    // 3. Aplicar ambos de forma global a todos los endpoints
     var requirement = new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
     {
       {
-        new() { Reference = new() { Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme, Id = "Bearer" } },
+        new() { Reference = new() { Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme, Id = "Session" } },
         Array.Empty<string>()
       },
       {
@@ -72,44 +68,57 @@ builder.Services.AddOpenApi(options =>
 });
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddAuthentication(options =>
-{
-  // The default scheme for authenticating API requests (JWT)
-  options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
 
-  // The default scheme for challenging unauthenticated users (JWT)
-  options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-  var auth0Issuer = builder.Configuration["Auth0:Issuer"];
-  var auth0Audience = builder.Configuration["Auth0:Audience"];
-  var auth0SpaSecret = builder.Configuration["Auth0:SpaClientSecret"];
+// ── Authentication: Identity cookies (self-hosted, no JWT/Auth0) ────────
+// Cookie domain comes from config: ".mitalla.net" in production (app and api
+// share the registrable domain, so the cookie is first-party for both);
+// empty in dev so localhost works untouched.
+var cookieDomain = builder.Configuration["Cookie:Domain"];
 
-  var configManager = new ConfigurationManager<OpenIdConnectConfiguration>(
-      $"{auth0Issuer}.well-known/openid-configuration",
-      new OpenIdConnectConfigurationRetriever(),
-      new HttpDocumentRetriever { RequireHttps = true });
-
-  options.TokenValidationParameters = new TokenValidationParameters
-  {
-    ValidateIssuer = true,
-    ValidateAudience = true,
-    ValidateLifetime = true,
-    ValidateIssuerSigningKey = true,
-    ClockSkew = TimeSpan.FromMinutes(2),
-    ValidIssuer = auth0Issuer,
-    ValidAudience = auth0Audience,
-    RequireSignedTokens = false,
-    TokenDecryptionKey = new SymmetricSecurityKey(
-        Encoding.UTF8.GetBytes(auth0SpaSecret!)[..32]),
-    IssuerSigningKeyResolver = (token, securityToken, kid, validationParameters) =>
+builder.Services.AddAuthentication(IdentityConstants.ApplicationScheme)
+    .AddIdentityCookies(o =>
     {
-      var config = configManager.GetConfigurationAsync(CancellationToken.None)
-          .ConfigureAwait(false).GetAwaiter().GetResult();
-      return config.SigningKeys;
-    },
-  };
+      o.ApplicationCookie!.Configure(cookie =>
+      {
+        cookie.Cookie.HttpOnly = true;
+        // SameAsRequest: secure on production HTTPS, permissive on plain
+        // local HTTP so the dev flow does not require certificates.
+        cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        cookie.Cookie.SameSite = SameSiteMode.Lax;
+        if (!string.IsNullOrEmpty(cookieDomain))
+        {
+          cookie.Cookie.Domain = cookieDomain;
+        }
+        cookie.SlidingExpiration = true;
+        // Sliding span = the longest inactivity gap that survives without
+        // re-login. Daily use and weekends renew it forever; a full week
+        // without touching the system is what expires the session.
+        cookie.ExpireTimeSpan = TimeSpan.FromDays(7);
+
+        // API, not MVC: no redirects, just status codes.
+        cookie.Events.OnRedirectToLogin = ctx =>
+        {
+          ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+          return Task.CompletedTask;
+        };
+        cookie.Events.OnRedirectToAccessDenied = ctx =>
+        {
+          ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+          return Task.CompletedTask;
+        };
+      });
+    });
+
+// CSRF: with cookies, cross-site requests ride the session automatically.
+// The SPA must call GET /api/Auth/antiforgery once and echo the token in
+// the X-XSRF-TOKEN header on every unsafe method.
+builder.Services.AddAntiforgery(o =>
+{
+  o.Cookie.Name = "XSRF-TOKEN";
+  o.HeaderName = "X-XSRF-TOKEN";
+  o.Cookie.HttpOnly = false;
+  o.Cookie.SameSite = SameSiteMode.Lax;
+  o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
 });
 
 
@@ -179,7 +188,22 @@ builder.Services.AddCors(options =>
 {
   options.AddPolicy("AllowAll", policy =>
   {
-    policy.SetIsOriginAllowed(_ => true)
+    // With cookie credentials a wide-open origin policy is a real hole:
+    // origins come from config (empty in dev = allow everything, as before).
+    var configuredOrigins = builder.Configuration
+        .GetSection("Cors:Origins")
+        .Get<string[]>() ?? [];
+
+    if (configuredOrigins.Length == 0)
+    {
+      policy.SetIsOriginAllowed(_ => true);
+    }
+    else
+    {
+      policy.WithOrigins(configuredOrigins);
+    }
+
+    policy
       .AllowCredentials()
       .AllowAnyHeader()
       .AllowAnyMethod();
@@ -215,19 +239,9 @@ app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
 //app.MapHub<NotificationHub>("/hubs/notifications");
 app.UseHttpsRedirection();
 
-app.Use(async (context, next) =>
-{
-    if (!context.Request.Headers.ContainsKey("Authorization"))
-    {
-        var token = context.Request.Cookies["accessToken"];
-        if (!string.IsNullOrEmpty(token))
-            context.Request.Headers["Authorization"] = $"Bearer {token}";
-    }
-    await next(context);
-});
-
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<AntiforgeryMiddleware>();
 app.UseMiddleware<TenantMiddleware>();
 
 if (app.Environment.IsDevelopment())

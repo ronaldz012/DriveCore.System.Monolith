@@ -1,4 +1,5 @@
 using Common.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Domain;
 
@@ -15,13 +16,12 @@ public class Tenant : ICreatedAt, ICreatedBy
     public Guid PlanId { get; set; }
 
     public Plan Plan { get; set; } = null!;
-
-    public User OwnerUser { get; set; } = null!;
+    public AuthUser? OwnerUser { get; set; }
     public TenantDataBase TenantDataBase { get; set; } = null!;
 
     public ICollection<Branch> Branches { get; set; } = new List<Branch>();
 
-    public static Tenant Create(Guid id, string displayName, Guid databaseId, Guid planId, User ownerUser, Guid createdBy, string createdByName)
+    public static Tenant Create(Guid id, string displayName, Guid databaseId, Guid planId, Guid ownerId, Guid createdBy, string createdByName)
     {
         return new Tenant
         {
@@ -30,12 +30,10 @@ public class Tenant : ICreatedAt, ICreatedBy
             IsActive = true,
             DataBaseId = databaseId,
             PlanId = planId,
-            OwnerId = ownerUser.Id,
-            OwnerUser = ownerUser,
+            OwnerId = ownerId,
             CreatedAt = DateTime.UtcNow,
             CreatedBy = createdBy,
             CreatedByName = createdByName,
         };
     }
 }
-

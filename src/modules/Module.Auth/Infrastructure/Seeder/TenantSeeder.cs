@@ -1,11 +1,14 @@
 using Common.Contracts.authentication;
 using Common.Contracts.Seeder;
 using Common.Services;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Branches.CreateBranch;
+using Module.Auth.Application.UseCases.Tenant;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Infrastructure.Seeder;
 
@@ -13,6 +16,7 @@ public class TenantSeeder(
     IAuthDbContext context,
     ITenantConnectionContext tenantConnectionContext,
     CreateBranch createBranch,
+    UserManager<AuthUser> userManager,
     IOptions<SeederSettings> seederSettings) : IDataSeeder
 {
     public int Order => 4;
@@ -40,25 +44,55 @@ public class TenantSeeder(
         tenantConnectionContext.DatabaseName = db.Name;
         tenantConnectionContext.Schema = db.Schema;
 
-        var passwordHash = BCrypt.Net.BCrypt.HashPassword(seederSettings.Value.AdminPassword);
+        // System roles (Owner + Administrador) and the plan's template roles,
+        // all with permission claims derived from the Feature catalog.
+        var features = await context.Features.ToListAsync();
+        var allClaims = SystemRoleFactory.AllPermissionsFromFeatures(features);
 
-        var ownerUser = new User
+        var ownerRole = SystemRoleFactory.Create(SystemRoleFactory.OwnerName, tenantId, allClaims);
+        var adminRole = SystemRoleFactory.Create(SystemRoleFactory.AdministradorName, tenantId, allClaims);
+        context.AuthRoles.Add(ownerRole);
+        context.AuthRoles.Add(adminRole);
+        context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(ownerRole.Id, allClaims));
+        context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(adminRole.Id, allClaims));
+
+        foreach (var roleTemplate in plan.DefaultRolesTemplate)
+        {
+            var role = SystemRoleFactory.Create(roleTemplate.Name, tenantId, []);
+            context.AuthRoles.Add(role);
+            context.RoleClaims.AddRange(SystemRoleFactory.ClaimsFor(
+                role.Id,
+                SystemRoleFactory.PermissionsFromTemplate(roleTemplate)));
+        }
+
+        var ownerUser = new AuthUser
         {
             Id = ownerUserId,
-            Email = seederSettings.Value.AdminEmail,
-            Username = "admin",
+            UserName = "admin",
+            Email = "admin@drivecore.com",
+            EmailConfirmed = true,
             FirstName = "Admin",
             LastName = "Admin",
-            PasswordHash = passwordHash,
-            Status = UserStatus.Ready,
             IsActive = true,
-            Type = UserType.Owner,
-            CreatedAt = DateTime.UtcNow,
+            LockoutEnabled = true,
+            IsTenantOwner = true,
+            RoleId = ownerRole.Id,
             CreatedBy = ownerUserId,
             CreatedByName = "Admin Admin",
+            // Dev seed logs in directly; migrated users go through the
+            // password-setup flow (their hashes were never portable).
+            Status = UserStatus.Ready,
         };
 
-        var tenant = Tenant.Create(tenantId, "default", db.Id, plan.Id, ownerUser, ownerUserId, "Admin Admin");
+        // UserManager sets SecurityStamp/ConcurrencyStamp, normalizes and
+        // hashes the password — manual entity creation leaves the stamps NULL
+        // and Identity blows up at login.
+        var created = await userManager.CreateAsync(ownerUser, seederSettings.Value.AdminPassword);
+        if (!created.Succeeded)
+            throw new InvalidOperationException(
+                $"Seeding owner user failed: {string.Join(", ", created.Errors.Select(e => e.Description))}");
+
+        var tenant = Tenant.Create(tenantId, "default", db.Id, plan.Id, ownerUserId, ownerUserId, "Admin Admin");
         context.Tenants.Add(tenant);
         await context.SaveChangesAsync();
 
@@ -88,12 +122,8 @@ public class TenantSeeder(
             throw new InvalidOperationException(
                 $"Seeding Secondary Branch failed: {secondaryBranchResult.Error?.Code} - {secondaryBranchResult.Error?.Message}");
 
-        foreach (var roleTemplate in plan.DefaultRolesTemplate)
-        {
-            var role = Role.CreateFromTemplate(roleTemplate, ownerUserId, "Admin Admin");
-            context.Roles.Add(role);
-        }
-
+        // Branch access: the owner gets every branch automatically — createBranch
+        // assigns the creator (no bypass exists anymore).
         await context.SaveChangesAsync();
     }
 }

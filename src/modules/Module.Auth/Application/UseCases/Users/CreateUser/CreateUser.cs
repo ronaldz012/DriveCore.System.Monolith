@@ -1,88 +1,90 @@
 using Common.Contracts.authentication;
 using Common.Utilities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Domain;
+using Module.Auth.Domain.Entities;
 
 namespace Module.Auth.Application.UseCases.Users.CreateUser;
 
-public class CreateUser(
-    IAuthDbContext context,
-    IAuth0ProvisioningService auth0Provisioning,
-    IOptions<ProjectInfo> projectInfo,
-    ILogger<CreateUser> logger)
+public class CreateUser(IAuthDbContext context, UserManager<AuthUser> userManager)
 {
     public async Task<Result<CreateUserResponse>> Execute(ActorContext ctx, CreateUserRequest dto)
     {
-        var emailTaken = await context.Users
+        var normalizedEmail = dto.Email.Trim().ToUpperInvariant();
+
+        var emailTaken = await context.AuthUsers
             .IgnoreQueryFilters()
-            .AnyAsync(u => u.Email == dto.Email);
-        if (emailTaken) return CreateUserErrors.EmailOrUsernameTaken;
+            .AnyAsync(u => u.NormalizedEmail == normalizedEmail);
+        if (emailTaken) return CreateUserErrors.EmailTaken;
 
-        var branchIds = dto.BranchRoles.Select(br => br.BranchId).Distinct().ToList();
-        var roleIds = dto.BranchRoles.Select(br => br.RoleId).Distinct().ToList();
+        var role = await context.AuthRoles
+            .FirstOrDefaultAsync(r => r.Id == dto.RoleId);
+        if (role is null)
+            return CreateUserErrors.RoleNotFound;
 
-        var foundBranchIds = await context.Branches
-            .Where(b => branchIds.Contains(b.Id))
-            .Select(b => b.Id)
-            .ToListAsync();
+        // Anti-escalation: the actor can only grant a role whose permissions
+        // they already hold (the owner passes because their role carries the
+        // full claim set).
+        var actorClaims = await PermissionGuard.GetActorClaimsAsync(context, ctx.UserId);
+        var roleClaims = await PermissionGuard.GetRoleClaimsAsync(context, dto.RoleId);
+        if (roleClaims.Any(c => !actorClaims.Contains(c)))
+            return CreateUserErrors.RoleExceedsActorPermissions;
 
-        if (foundBranchIds.Count != branchIds.Count)
-            return CreateUserErrors.BranchesNotFound;
-
-        var rolesResult = await ValidateRoles(roleIds);
-        if (!rolesResult.IsSuccess)
-            return CreateUserErrors.MissingRoles;
-
-        // 1. Provision in Auth0
-        var invitationResult = await auth0Provisioning.CreateInvitationUserAsync(dto.Email);
-        if (!invitationResult.IsSuccess)
-            return invitationResult.Error;
-        var auth0Id = invitationResult.Value;
-
-        var resultUrl = $"https://{projectInfo.Value.AppBranding.FrontendDomain}/login";
-        var ticketResult = await auth0Provisioning.CreatePasswordChangeTicketAsync(auth0Id, resultUrl);
-        if (!ticketResult.IsSuccess)
-            return ticketResult.Error;
-        var ticket = ticketResult.Value;
-        var ticketExpiresAt = DateTime.UtcNow.AddSeconds(432000);
-
-        var newUser = User.CreateStandard(dto.Email, dto.FirstName, dto.LastName, dto.Ci, dto.Nationality, dto.BirthDate, ctx.UserId, ctx.FullName);
-        newUser.ExternalAuthId = auth0Id;
-        newUser.AuthProvider = AuthProvider.Auth0;
-        newUser.PasswordChangeTicket = ticket;
-        newUser.PasswordChangeTicketExpiresAt = ticketExpiresAt;
-        newUser.UserBranchRoles = dto.BranchRoles.Select(br => UserBranchRole.Create(newUser.Id, br.BranchId, br.RoleId, ctx.UserId, ctx.FullName)).ToList();
-
-        context.Users.Add(newUser);
-
-        try
+        var branchIds = dto.BranchIds.Distinct().ToList();
+        if (branchIds.Count != 0)
         {
-            await context.SaveChangesAsync();
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to save user {Email} after Auth0 provisioning {Auth0Id}", dto.Email, auth0Id);
-            return new Error(ErrorCode.InternalError, "Failed to create user in database");
+            var foundBranchIds = await context.Branches
+                .Where(b => branchIds.Contains(b.Id))
+                .Select(b => b.Id)
+                .ToListAsync();
+
+            if (foundBranchIds.Count != branchIds.Count)
+                return CreateUserErrors.BranchesNotFound;
         }
 
-        return new CreateUserResponse(newUser.Id, ticket, false);
-    }
+        var newUser = new AuthUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = dto.Email.Trim(),
+            Email = dto.Email.Trim(),
+            EmailConfirmed = true,
+            FirstName = dto.FirstName.Trim(),
+            LastName = dto.LastName.Trim(),
+            Status = UserStatus.PendingPasswordSetup,
+            IsActive = true,
+            LockoutEnabled = true,
+            RoleId = dto.RoleId,
+            CreatedBy = ctx.UserId,
+            CreatedByName = ctx.FullName,
+        };
 
-    private async Task<Result<bool>> ValidateRoles(List<Guid> roleIds)
-    {
-        var foundRolesIds = await context.Roles
-            .Where(r => roleIds.Contains(r.Id))
-            .Select(r => r.Id)
-            .ToListAsync();
+        // UserManager normalizes, sets SecurityStamp/ConcurrencyStamp and
+        // saves; manual creation leaves the stamps NULL and Identity blows up
+        // the first time the user authenticates.
+        var created = await userManager.CreateAsync(newUser);
+        if (!created.Succeeded)
+        {
+            var duplicate = created.Errors.Any(e => e.Code == "DuplicateEmail" || e.Code == "DuplicateUserName");
+            return duplicate
+                ? CreateUserErrors.EmailTaken
+                : new Error(ErrorCode.InternalError, "Failed to create user");
+        }
 
-        var missingRoleIds = roleIds.Except(foundRolesIds).ToList();
+        foreach (var branchId in branchIds)
+        {
+            context.UserBranches.Add(new UserBranch
+            {
+                UserId = newUser.Id,
+                BranchId = branchId,
+                CreatedBy = ctx.UserId,
+                CreatedByName = ctx.FullName,
+            });
+        }
 
-        if (missingRoleIds.Any())
-            return CreateUserErrors.MissingRoles;
+        await context.SaveChangesAsync();
 
-        return true;
+        return new CreateUserResponse(newUser.Id);
     }
 }

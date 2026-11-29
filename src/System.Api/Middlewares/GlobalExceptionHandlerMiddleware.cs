@@ -1,6 +1,7 @@
 
 namespace System.Api.Middlewares;
 
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -69,6 +70,10 @@ public class GlobalExceptionHandlerMiddleware(
     {
         return ex switch
         {
+            // Cross-site request without the X-XSRF-TOKEN header (cookie auth)
+            AntiforgeryValidationException =>
+                ("VALIDATION_ERROR", "Falta o es inválido el token anti-CSRF (header 'X-XSRF-TOKEN')."),
+
             // Excepciones de Entity Framework / Base de datos
             DbUpdateException dbEx => MapDbUpdateException(dbEx),
 

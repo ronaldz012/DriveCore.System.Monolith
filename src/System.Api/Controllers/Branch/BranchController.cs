@@ -20,7 +20,7 @@ namespace System.Api.Controllers.Branch
     public class BranchController (BranchesUseCases features, ISessionStateService currentUser): ControllerBase
     {
         [HttpPost]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("branches.create")]
         public async Task<IActionResult> CreateBranch([FromBody]CreateBranchRequest request)
         { 
             var actorResult = currentUser.GetActorContext();
@@ -36,35 +36,34 @@ namespace System.Api.Controllers.Branch
         }
 
         [HttpPut("{id:guid}")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("branches.update")]
         public async Task<IActionResult> UpdateBranch([FromRoute] Guid id, [FromBody] UpdateBranchRequest request)
         {
             return await features.UpdateBranch.Execute(id, request).ToValueOrProblemDetails();
         }
 
         [HttpPatch("{id:guid}/status")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("branches.update")]
         public async Task<IActionResult> ToggleBranchStatus([FromRoute] Guid id)
         {
             return await features.ToggleBranchStatus.Execute(id).ToValueOrProblemDetails();
         }
 
         [HttpPatch("{id:guid}/completeness")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("branches.update")]
         public async Task<IActionResult> SetBranchCompleteness([FromRoute] Guid id, [FromBody] SetBranchCompletenessRequest request)
         {
             return await features.SetBranchCompleteness.Execute(id, request).ToValueOrProblemDetails();
         }
 
         [HttpGet("{id:guid}/details")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("branches.read")]
         public async Task<IActionResult> GetBranchDetails([FromRoute] Guid id)
         {
             return await features.GetBranchDetails.Execute(id).ToValueOrProblemDetails();
         }
 
         [HttpGet("types")]
-        [RequireUserType(UserType.TenantAdmin)]
         public async Task<IActionResult> GetBranchTypes()
         {
             return await features.GetBranchTypes.Execute().ToValueOrProblemDetails();

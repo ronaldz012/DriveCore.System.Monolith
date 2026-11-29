@@ -1,117 +1,131 @@
 using Common.Contracts.authentication;
-using Common.Utilities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Users.CreateUser;
 using Module.Auth.Domain;
-using Moq;
+using Module.Auth.Domain.Entities;
 
 namespace Test.Auth.Users;
 
 public class CreateUserTests
 {
-    private static ActorContext CreateActorContext(Guid tenantId)
-        => new(tenantId, Guid.NewGuid(), "Test User", Guid.Empty, []);
-
-    private static CreateUser CreateSut(
-        IAuthDbContext dbContext,
-        ITenantConnectionContext tenantConnectionContext,
-        IAuth0ProvisioningService? auth0 = null,
-        IOptions<ProjectInfo>? projectInfo = null)
+    private static (Guid RoleId, Guid ActorUserId) SeedActor(
+        IAuthDbContext dbContext, Guid tenantId, params string[] claims)
     {
-        var auth0Mock = auth0 ?? Mock.Of<IAuth0ProvisioningService>(a =>
-            a.CreateInvitationUserAsync(It.IsAny<string>()) == Task.FromResult<Result<string>>("auth0|123") &&
-            a.CreatePasswordChangeTicketAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>()) == Task.FromResult<Result<string>>("https://ticket.test/setup"));
-
-        var projMock = projectInfo ?? Options.Create(new ProjectInfo
+        var roleId = Guid.NewGuid();
+        dbContext.AuthRoles.Add(new AuthRole
         {
-            AppBranding = new AppBranding { FrontendDomain = "test.example.com" }
+            Id = roleId,
+            Name = "ActorRole",
+            NormalizedName = "ACTORROLE",
+            TenantId = tenantId,
         });
 
-        return new CreateUser(dbContext, auth0Mock, projMock, Mock.Of<ILogger<CreateUser>>());
+        foreach (var claim in claims)
+        {
+            dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid>
+            {
+                RoleId = roleId,
+                ClaimType = "permission",
+                ClaimValue = claim,
+            });
+        }
+
+        var actorId = Guid.NewGuid();
+        dbContext.AuthUsers.Add(new AuthUser
+        {
+            Id = actorId,
+            UserName = "actor@test.com",
+            Email = "actor@test.com",
+            FirstName = "Actor",
+            LastName = "User",
+            Status = UserStatus.Ready,
+            IsActive = true,
+            RoleId = roleId,
+            TenantId = tenantId,
+        });
+
+        return (roleId, actorId);
     }
 
-    private static void SeedTenant(IAuthDbContext dbContext, Guid tenantId, string displayName = "TestTenant")
+    private static Guid SeedRole(IAuthDbContext dbContext, Guid tenantId, params string[] claims)
     {
-        var databaseId = Guid.NewGuid();
-        dbContext.TenantDatabases.Add(new TenantDataBase
+        var roleId = Guid.NewGuid();
+        dbContext.AuthRoles.Add(new AuthRole
         {
-            Id = databaseId,
-            Name = "TestDB",
-            Description = "Test database",
-            Schema = "test",
+            Id = roleId,
+            Name = $"Role{roleId.ToString()[..8]}",
+            NormalizedName = $"ROLE{roleId.ToString()[..8]}",
+            TenantId = tenantId,
         });
 
-        var planId = Guid.NewGuid();
-        dbContext.Plans.Add(new Plan
+        foreach (var claim in claims)
         {
-            Id = planId,
-            Name = "Basic",
-            DefaultRolesTemplate = [],
-        });
+            dbContext.RoleClaims.Add(new IdentityRoleClaim<Guid>
+            {
+                RoleId = roleId,
+                ClaimType = "permission",
+                ClaimValue = claim,
+            });
+        }
 
-        dbContext.Tenants.Add(new Tenant
-        {
-            Id = tenantId,
-            DisplayName = displayName,
-            DataBaseId = databaseId,
-            PlanId = planId,
-            OwnerId = Guid.NewGuid(),
-        });
+        return roleId;
     }
 
     [Fact]
-    public async Task Execute_ShouldCreateUser_WithSetupTicket()
+    public async Task Execute_ShouldCreateUser_WithRoleAndBranches()
     {
         var tenantId = Guid.NewGuid();
         var branchId = Guid.NewGuid();
-        var roleId = Guid.NewGuid();
 
         var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
-        SeedTenant(dbContext, tenantId);
-        dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow });
-        dbContext.Roles.Add(new Role { Id = roleId, Name = "Employee" });
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read", "pos.create");
+        var roleId = SeedRole(dbContext, tenantId, "products.read");
+        dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow, TenantId = tenantId });
         await dbContext.SaveChangesAsync();
 
-        var sut = CreateSut(dbContext, tenantContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
+        var actor = new ActorContext(tenantId, actorId, "Actor User", branchId, [branchId]);
 
         var request = new CreateUserRequest
         {
             Email = "employee@test.com",
             FirstName = "John",
             LastName = "Doe",
-            BranchRoles = [new UserBranchRoleDto { BranchId = branchId, RoleId = roleId }],
+            RoleId = roleId,
+            BranchIds = [branchId],
         };
 
-        var result = await sut.Execute(CreateActorContext(tenantId), request);
+        var result = await sut.Execute(actor, request);
 
         Assert.True(result.IsSuccess);
-        Assert.NotNull(result.Value);
         Assert.NotEqual(Guid.Empty, result.Value.UserId);
-        Assert.Equal("https://ticket.test/setup", result.Value.SetupUrl);
 
         var savedUser = await dbContext.Users
             .IgnoreQueryFilters()
-            .Include(u => u.UserBranchRoles)
             .FirstOrDefaultAsync(u => u.Email == "employee@test.com");
 
         Assert.NotNull(savedUser);
         Assert.Equal(UserStatus.PendingPasswordSetup, savedUser.Status);
-        Assert.Equal(UserType.Standard, savedUser.Type);
         Assert.Equal(tenantId, savedUser.TenantId);
-        Assert.Equal("auth0|123", savedUser.ExternalAuthId);
-        Assert.Equal(AuthProvider.Auth0, savedUser.AuthProvider);
-        Assert.Equal("https://ticket.test/setup", savedUser.PasswordChangeTicket);
-        Assert.NotNull(savedUser.PasswordChangeTicketExpiresAt);
-        Assert.Equal("employee@test.com", savedUser.Username);
-        Assert.Single(savedUser.UserBranchRoles);
-        Assert.Equal(branchId, savedUser.UserBranchRoles.First().BranchId);
+        Assert.Equal(roleId, savedUser.RoleId);
+        Assert.Equal("employee@test.com", savedUser.UserName);
+        Assert.Equal("EMPLOYEE@TEST.COM", savedUser.NormalizedEmail);
         Assert.Equal("John", savedUser.FirstName);
         Assert.Equal("Doe", savedUser.LastName);
+        Assert.True(savedUser.IsActive);
+
+        var savedBranches = await dbContext.UserBranches
+            .IgnoreQueryFilters()
+            .Where(ub => ub.UserId == savedUser.Id)
+            .ToListAsync();
+
+        var membership = Assert.Single(savedBranches);
+        Assert.Equal(branchId, membership.BranchId);
+        Assert.Equal(tenantId, membership.TenantId);
     }
 
     [Fact]
@@ -121,131 +135,116 @@ public class CreateUserTests
         var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
-        SeedTenant(dbContext, tenantId);
-        dbContext.Users.Add(new User
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.create");
+        dbContext.Users.Add(new AuthUser
         {
             Id = Guid.NewGuid(),
+            UserName = "existing@test.com",
             Email = "existing@test.com",
-            Username = "existing@test.com",
+            NormalizedEmail = "EXISTING@TEST.COM",
+            FirstName = "Jane",
+            LastName = "Smith",
+            RoleId = Guid.NewGuid(),
             TenantId = tenantId,
             Status = UserStatus.Ready,
             IsActive = true,
         });
         await dbContext.SaveChangesAsync();
 
-        var sut = CreateSut(dbContext, tenantContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
-        var request = new CreateUserRequest
+        var result = await sut.Execute(actor, new CreateUserRequest
         {
             Email = "existing@test.com",
             FirstName = "Jane",
             LastName = "Smith",
-            BranchRoles = [],
-        };
-
-        var result = await sut.Execute(CreateActorContext(tenantId), request);
-
-        Assert.Equal(CreateUserErrors.EmailOrUsernameTaken, result.Error);
-    }
-
-    [Fact]
-    public async Task Execute_ShouldReturnError_WhenEmailTaken_GloballyAcrossTenants()
-    {
-        var tenantA = Guid.NewGuid();
-        var tenantB = Guid.NewGuid();
-        var ctxA = TestAuthDbContextFactory.CreateTenantContext(tenantA);
-        var ctxB = TestAuthDbContextFactory.CreateTenantContext(tenantB);
-        var dbName = $"AuthEmailGlobal_{Guid.NewGuid()}";
-        using var dbA = TestAuthDbContextFactory.Create(ctxA, dbName);
-        using var dbB = TestAuthDbContextFactory.Create(ctxB, dbName);
-
-        SeedTenant(dbA, tenantA, "TenantA");
-        SeedTenant(dbB, tenantB, "TenantB");
-        // need to save tenant in same db - use dbA for seed
-        await dbA.SaveChangesAsync();
-        // Actually tenants are in same underlying InMemory DB when dbName shared, so we need to add via one context
-        // Simpler: add user in tenantA, then try to create same email in tenantB
-        dbA.Users.Add(new User
-        {
-            Id = Guid.NewGuid(),
-            Email = "shared@test.com",
-            Username = "shared@test.com",
-            TenantId = tenantA,
-            Status = UserStatus.Ready,
-            IsActive = true,
+            RoleId = Guid.NewGuid(),
         });
-        await dbA.SaveChangesAsync();
 
-        var sut = CreateSut(dbB, ctxB);
-
-        var request = new CreateUserRequest
-        {
-            Email = "shared@test.com",
-            FirstName = "Jane",
-            LastName = "Smith",
-            BranchRoles = [],
-        };
-
-        var result = await sut.Execute(CreateActorContext(tenantB), request);
-
-        Assert.Equal(CreateUserErrors.EmailOrUsernameTaken, result.Error);
+        Assert.False(result.IsSuccess);
+        Assert.Equal(CreateUserErrors.EmailTaken, result.Error);
     }
 
     [Fact]
     public async Task Execute_ShouldReturnError_WhenRoleNotFound()
     {
-        var branchId = Guid.NewGuid();
-        var roleId = Guid.NewGuid();
-
         var tenantId = Guid.NewGuid();
         var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
 
-        SeedTenant(dbContext, tenantId);
-        dbContext.Branches.Add(new Branch { Id = branchId, Name = "Branch", Place = "X", PhoneNumber = "123", CreatedAt = DateTime.UtcNow });
+        var (_, actorId) = SeedActor(dbContext, tenantId, "users.create");
         await dbContext.SaveChangesAsync();
 
-        var sut = CreateSut(dbContext, tenantContext);
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
-        var request = new CreateUserRequest
+        var result = await sut.Execute(actor, new CreateUserRequest
         {
             Email = "employee@test.com",
             FirstName = "John",
             LastName = "Doe",
-            BranchRoles = [new UserBranchRoleDto { BranchId = branchId, RoleId = roleId }],
-        };
+            RoleId = Guid.NewGuid(),
+        });
 
-        var result = await sut.Execute(CreateActorContext(tenantId), request);
-
-        Assert.Equal(CreateUserErrors.MissingRoles, result.Error);
+        Assert.False(result.IsSuccess);
+        Assert.Equal(CreateUserErrors.RoleNotFound, result.Error);
     }
 
     [Fact]
-    public async Task Execute_ShouldReturnError_WhenAuth0Fails()
+    public async Task Execute_ShouldReturnError_WhenBranchesNotFound()
     {
         var tenantId = Guid.NewGuid();
         var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
         using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
-        SeedTenant(dbContext, tenantId);
+
+        // The actor holds every claim of the target role so the escalation
+        // guard passes and the branch validation is what fails.
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read");
+        var roleId = SeedRole(dbContext, tenantId, "products.read");
         await dbContext.SaveChangesAsync();
 
-        var auth0Mock = new Mock<IAuth0ProvisioningService>();
-        auth0Mock.Setup(a => a.CreateInvitationUserAsync(It.IsAny<string>()))
-            .ReturnsAsync(new Error(ErrorCode.InternalError, "Auth0 down"));
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
 
-        var sut = CreateSut(dbContext, tenantContext, auth0Mock.Object);
-
-        var request = new CreateUserRequest
+        var result = await sut.Execute(actor, new CreateUserRequest
         {
-            Email = "fail@test.com",
+            Email = "employee@test.com",
             FirstName = "John",
             LastName = "Doe",
-            BranchRoles = [],
-        };
-
-        var result = await sut.Execute(CreateActorContext(tenantId), request);
+            RoleId = roleId,
+            BranchIds = [Guid.NewGuid()],
+        });
 
         Assert.False(result.IsSuccess);
-        Assert.Equal(ErrorCode.InternalError, result.Error.Code);
+        Assert.Equal(CreateUserErrors.BranchesNotFound, result.Error);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldReturnError_WhenRoleExceedsActorPermissions()
+    {
+        var tenantId = Guid.NewGuid();
+        var tenantContext = TestAuthDbContextFactory.CreateTenantContext(tenantId);
+        using var dbContext = TestAuthDbContextFactory.Create(tenantContext);
+
+        // The actor only holds products.read; the target role also needs
+        // users.create — granting it would escalate privileges.
+        var (_, actorId) = SeedActor(dbContext, tenantId, "products.read");
+        var roleId = SeedRole(dbContext, tenantId, "products.read", "users.create");
+        await dbContext.SaveChangesAsync();
+
+        var sut = new CreateUser(dbContext, TestUserManager.Create(dbContext));
+        var actor = new ActorContext(tenantId, actorId, "Actor User", Guid.Empty, []);
+
+        var result = await sut.Execute(actor, new CreateUserRequest
+        {
+            Email = "employee@test.com",
+            FirstName = "John",
+            LastName = "Doe",
+            RoleId = roleId,
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(CreateUserErrors.RoleExceedsActorPermissions, result.Error);
     }
 }

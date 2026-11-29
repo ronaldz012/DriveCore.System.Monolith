@@ -6,13 +6,11 @@ using Microsoft.AspNetCore.Mvc;
 using Module.Auth.Application.Abstraction;
 using Module.Auth.Application.UseCases.Users;
 using Module.Auth.Application.UseCases.Users.CreateUser;
-using Module.Auth.Application.UseCases.Users.CreateTenantAdmin;
 using Module.Auth.Application.UseCases.Users.GetAllUsers;
 using Module.Auth.Application.UseCases.Users.UpdateUserStatus;
 using Module.Auth.Application.UseCases.Users.UpdateUser;
 using Module.Auth.Application.UseCases.Users.GetUserDetails;
 using System.Api.Attributes;
-using Module.Auth.Domain;
 
 namespace System.Api.Controllers.Auth
 {
@@ -20,12 +18,12 @@ namespace System.Api.Controllers.Auth
     [ApiController]
     [Authorize]
     [Tags("Authentication | Users")]
+    [RequirePermission("users.read")]
     public class UserController(UserUserCases userUserCases, ISessionStateService currentUser) : ControllerBase
     {
 
         [HttpGet]
-        [RequireUserType(UserType.TenantAdmin)]
-        public async Task<IActionResult> GetUsers([FromQuery]UserQueryDto request)
+        public async Task<IActionResult> GetUsers([FromQuery] UserQueryDto request)
         {
             var actorResult = currentUser.GetActorContext();
             if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
@@ -33,7 +31,7 @@ namespace System.Api.Controllers.Auth
         }
 
         [HttpPost]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("users.create")]
         public async Task<IActionResult> CreateUser([FromBody] CreateUserRequest request)
         {
             var actorResult = currentUser.GetActorContext();
@@ -41,17 +39,8 @@ namespace System.Api.Controllers.Auth
             return await userUserCases.CreateUser.Execute(actorResult.Value, request).ToValueOrProblemDetails();
         }
 
-        [HttpPost("tenant-admin")]
-        [RequireUserType(UserType.TenantAdmin)]
-        public async Task<IActionResult> CreateTenantAdmin([FromBody] CreateTenantAdminRequest request)
-        {
-            var actorResult = currentUser.GetActorContext();
-            if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await userUserCases.CreateTenantAdmin.Execute(actorResult.Value, request).ToValueOrProblemDetails();
-        }
-
         [HttpPatch("{id:guid}/status")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("users.update")]
         public async Task<IActionResult> UpdateUserStatus([FromRoute] Guid id)
         {
             var actorResult = currentUser.GetActorContext();
@@ -60,7 +49,7 @@ namespace System.Api.Controllers.Auth
         }
 
         [HttpPut("{id:guid}")]
-        [RequireUserType(UserType.TenantAdmin)]
+        [RequirePermission("users.update")]
         public async Task<IActionResult> UpdateUser([FromRoute] Guid id, [FromBody] UpdateUserRequest request)
         {
             var actorResult = currentUser.GetActorContext();
@@ -69,20 +58,19 @@ namespace System.Api.Controllers.Auth
         }
 
         [HttpGet("{id:guid}/details")]
-        [RequireUserType(UserType.TenantAdmin)]
         public async Task<IActionResult> GetUserDetails([FromRoute] Guid id)
         {
             return await userUserCases.GetUserDetails.Execute(id).ToValueOrProblemDetails();
         }
 
-        [HttpPatch("{id:guid}/type")]
-        [RequireUserType(UserType.TenantAdmin)]
-        public async Task<IActionResult> ToggleUserType([FromRoute] Guid id)
+        [HttpPost("{id:guid}/password-reset")]
+        [RequirePermission("users.password_reset")]
+        public async Task<IActionResult> GeneratePasswordResetToken([FromRoute] Guid id)
         {
             var actorResult = currentUser.GetActorContext();
-            if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await userUserCases.ToggleUserType.Execute(actorResult.Value, id).ToValueOrProblemDetails();
+            if (!actorResult.IsSuccess) return actorResult.ToValueOrProblemDetails();
+            return await userUserCases.GeneratePasswordResetToken.Execute(actorResult.Value, id)
+                .ToValueOrProblemDetails();
         }
     }
 }
- 
