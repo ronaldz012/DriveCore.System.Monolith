@@ -27,6 +27,7 @@ using Module.Inventory.Application.UseCases.Products.GetById;
 using Module.Inventory.Application.UseCases.Products.Search;
 using Module.Inventory.Application.UseCases.Products.Update;
 using Module.Inventory.Application.UseCases.Products.UpdateStatus;
+using Module.Inventory.Application.UseCases.Products.Stats;
 using Module.Inventory.Application.UseCases.ProductVariants;
 using Module.Inventory.Application.UseCases.ProductVariants.Create;
 using Module.Inventory.Application.UseCases.ProductVariants.Delete;
@@ -82,6 +83,11 @@ public  static class InvDependencyInjection
             .AddScoped<CorrectProductVariantStock>()
             .AddScoped<CreateProductVariantUc>()
             .AddScoped<DeleteProductVariantUc>();
+
+        services.AddScoped<ProductStatsReader>()
+            .AddScoped<ProductStatsUseCases>()
+            .AddScoped<GetProductStatsSummary>()
+            .AddScoped<ListProductStatsVariants>();
 
       
         

@@ -27,7 +27,8 @@ public class ProductVarianListDto
     public string Sku { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string Size { get; set; } = string.Empty;
-    public decimal AverageCost {get;set;}
+    // Null when the actor lacks products:cost.
+    public decimal? AverageCost { get; set; }
 
     // Unit cost of the latest confirmed reception (null when the variant was never purchased).
     public decimal? LastPurchaseCost { get; set; }

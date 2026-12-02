@@ -49,7 +49,7 @@ public class ProductDetailsTests
 
         var sut = new ProductDetails(ctx, CreateBranchServiceMock());
 
-        var result = await sut.Execute(CreateActorContext(), ctx.Products.First().Id);
+        var result = await sut.Execute(CreateActorContext(), ctx.Products.First().Id, canSeeCost: true);
 
         Assert.True(result.IsSuccess);
         var variant = Assert.Single(result.Value.Variants);
@@ -74,7 +74,7 @@ public class ProductDetailsTests
 
         var sut = new ProductDetails(ctx, CreateBranchServiceMock());
 
-        var result = await sut.Execute(CreateActorContext(), ctx.Products.First().Id);
+        var result = await sut.Execute(CreateActorContext(), ctx.Products.First().Id, canSeeCost: true);
 
         Assert.True(result.IsSuccess);
         var variant = Assert.Single(result.Value.Variants);
@@ -216,7 +216,7 @@ public class ProductDetailsTests
 
         var sut = new ProductDetails(ctx, CreateBranchServiceMock());
 
-        var result = await sut.Execute(CreateActorContext(), product.Id);
+        var result = await sut.Execute(CreateActorContext(), product.Id, canSeeCost: true);
 
         Assert.True(result.IsSuccess);
         var ordered = result.Value.Variants.Select(v => (v.Color, v.Size, v.Sku)).ToList();
@@ -228,5 +228,32 @@ public class ProductDetailsTests
             ("negro", "41", "SKU-002"),
             ("negro", "42", "SKU-003")
         ], ordered);
+    }
+
+    [Fact]
+    public async Task Execute_ShouldMaskCostFields_WhenActorCannotSeeCost()
+    {
+        using var ctx = CreateDbContext();
+        SeedProductWithSingleBranchInventory(ctx, BranchA, 5);
+
+        var variant = ctx.ProductVariants.First();
+        variant.AverageCost = 18.5m;
+        ctx.SaveChanges();
+
+        var sut = new ProductDetails(ctx, CreateBranchServiceMock());
+
+        var masked = await sut.Execute(CreateActorContext(), ctx.Products.First().Id, canSeeCost: false);
+
+        Assert.True(masked.IsSuccess);
+        var maskedVariant = Assert.Single(masked.Value.Variants);
+        Assert.Null(maskedVariant.AverageCost);
+        Assert.Null(maskedVariant.LastPurchaseCost);
+        Assert.Null(maskedVariant.LastPurchaseAt);
+
+        var visible = await sut.Execute(CreateActorContext(), ctx.Products.First().Id, canSeeCost: true);
+
+        Assert.True(visible.IsSuccess);
+        var visibleVariant = Assert.Single(visible.Value.Variants);
+        Assert.Equal(18.5m, visibleVariant.AverageCost);
     }
 }

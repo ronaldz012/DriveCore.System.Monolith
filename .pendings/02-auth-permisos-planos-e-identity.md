@@ -187,6 +187,9 @@ Validar strings contra catálogo; los que no mapeen → reporte (no fallo la mig
 ```
 DROP UserBranchRole, RoleFeaturePermission
 DROP Feature.AvailableActions
+⚠ Antes de dropearla, reemplazar `SystemRoleFactory.AllPermissionsFromFeatures` (hoy siembra
+Owner/Administrador leyendo ese catálogo) por una lista explícita o derivada del plan.
+Si no, todo tenant nuevo nace sin permisos de Owner/Administrador.
 ALTER Users.RoleId NOT NULL (si aplica)
 DROP Users."Type"
 ```
@@ -344,3 +347,28 @@ producción. NO intentar en una sola noche.
 8. Rollback: redeploy build viejo + frontend viejo; tablas nuevas se quedan; Auth0 vivo.
 9. Post-cutover: regla CF `/api/Auth/login` (10 req/min/IP → challenge) · borrar Auth0
    del appsettings + decommission + rotar token M2M · M5 drop legacy tras días estables.
+
+### Product Stats + permisos products.stats / products.cost (dic 2026)
+- **Dos acciones nuevas en `products`**: `stats` (página de análisis, gate de los endpoints)
+  y `cost` (costos/márgenes en catálogo y stats). Revenue en stats reusa `sales.readAll`
+  (data de ventas, permiso de ventas — sin acoples nuevos).
+- **Migración `AddProductStatsPermissions`** (AuthDbContext, data-only):
+  agrega las acciones al JSON de `Features.AvailableActions` e inserta claims por rol:
+  `products.stats` ← roles con `sales.readAll` (Owner/Admin/Supervisor);
+  `products.cost` ← roles con `products.update` (agrega Almacenero). Vendedor queda
+  fuera de ambos. Idempotente; Down revierte claims y JSON.
+- **Leak cerrado**: `AverageCost`/`LastPurchaseCost`/`UnitCost` de movimientos ahora
+  llegan null sin `products.cost` en detalle de producto, búsqueda, variante, escáner
+  (que además ganó su `RequireFeature("products","read")` que no tenía) y movimientos.
+  Hasta hoy un Vendedor veía el costo promedio y el último precio de compra.
+- **Endpoints nuevos** `api/Product/stats/summary` y `api/Product/stats/variants`
+  (`products.stats`, multi-branch por X-Branch-Id): KPIs + breakdowns por talla/color/
+  categoría/marca/sucursal + tabla paginada de variantes. Métricas: unidades, stock,
+  stock a costo, margen nominal, sell-through, semanas de cobertura, muertos
+  (sin venta N días con stock). Máscara por capabilities: canSeeCost / canSeeRevenue.
+- **Contrato con el frontend**: `.pendings/04-product-stats-frontend-contract.md`
+  (endpoints, query params, JSONs, reglas de null).
+- Implementación: contrato `IProductSalesStatsService` en Common (agregados por
+  sucursal×variante) implementado en Module.Sales; reader + 2 use cases en Module.Inventory.
+- Tests: 12 de stats en Test.Inventory + 3 del servicio en Test.Sales. **205 verdes**,
+  build 0 errores.

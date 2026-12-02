@@ -9,7 +9,7 @@ namespace Module.Inventory.Application.UseCases.Products.GetById;
 
 public class ProductDetails(IInvDbContext context, IBranchService branchService)
 {
-    public async Task<Result<ProductDetailDto>> Execute(ActorContext ctx, Guid productId)
+    public async Task<Result<ProductDetailDto>> Execute(ActorContext ctx, Guid productId, bool canSeeCost)
     {
         var userBranches = ctx.BranchIds;
 
@@ -89,6 +89,18 @@ public class ProductDetails(IInvDbContext context, IBranchService branchService)
                 ? new BranchStockDto { BranchId = bid, BranchName = branchNames.GetValueOrDefault(bid) ?? "Unknown", Stock = bs.Stock }
                 : new BranchStockDto { BranchId = bid, BranchName = branchNames.GetValueOrDefault(bid) ?? "Unknown", Stock = 0 }
             ).ToList();
+        }
+
+        // Cost visibility: without products:cost the purchase data is masked
+        // after materialization (the query itself stays translatable).
+        if (!canSeeCost)
+        {
+            foreach (var variant in result.Variants)
+            {
+                variant.AverageCost = null;
+                variant.LastPurchaseCost = null;
+                variant.LastPurchaseAt = null;
+            }
         }
 
         result.TotalAvailable = result.Variants.Sum(v => v.TotalAvailable);

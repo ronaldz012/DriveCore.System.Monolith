@@ -48,7 +48,7 @@ public class PlanSeeder(IAuthDbContext context) : IDataSeeder
                     Description = "Gestión de stock, recepciones y transferencias",
                     Permissions =
                     [
-                        new() { FeatureKey = "products",   Actions = ["read", "create", "update"] },
+                        new() { FeatureKey = "products",   Actions = ["read", "create", "update", "cost"] },
                         new() { FeatureKey = "receptions", Actions = ["read", "create", "update", "delete"] },
                         new() { FeatureKey = "transfers",  Actions = ["read", "create", "update", "delete"] }
                     ]
@@ -59,7 +59,7 @@ public class PlanSeeder(IAuthDbContext context) : IDataSeeder
                     Description = "Acceso operativo total",
                     Permissions =
                     [
-                        new() { FeatureKey = "products",   Actions = ["read", "create", "update", "delete"] },
+                        new() { FeatureKey = "products",   Actions = ["read", "create", "update", "delete", "stats", "cost"] },
                         new() { FeatureKey = "transfers",  Actions = ["read", "create", "update", "delete"] },
                         new() { FeatureKey = "receptions", Actions = ["read", "create", "update", "delete"] },
                         new() { FeatureKey = "pos",        Actions = ["read", "create", "update"] },

@@ -38,11 +38,16 @@ namespace System.Api.Controllers.Inventory
             return await useCases.CorrectProductVariantStock.Execute(actorResult.Value, dto, id).ToValueOrProblemDetails();
         }
         [HttpGet]
+        [RequireFeature("products", "read")]
         public async Task<IActionResult> GetVariantProductByCode([FromQuery] string request)
         {
             var actorResult = currentUser.GetActorContext();
             if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await useCases.GetProductVariantByCode.Execute(actorResult.Value, request).ToValueOrProblemDetails();
+
+            var costResult = currentUser.HasPermission("products", "cost");
+            var canSeeCost = costResult.IsSuccess && costResult.Value;
+
+            return await useCases.GetProductVariantByCode.Execute(actorResult.Value, request, canSeeCost).ToValueOrProblemDetails();
         }
 
         [HttpGet("search")]
@@ -59,7 +64,11 @@ namespace System.Api.Controllers.Inventory
         {
             var actorResult = currentUser.GetActorContext();
             if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await useCases.GetProductVariantDetails.Execute(actorResult.Value, id).ToValueOrProblemDetails();
+
+            var costResult = currentUser.HasPermission("products", "cost");
+            var canSeeCost = costResult.IsSuccess && costResult.Value;
+
+            return await useCases.GetProductVariantDetails.Execute(actorResult.Value, id, canSeeCost).ToValueOrProblemDetails();
         }
         [HttpPost("{productId:guid}")]
         [RequireFeature("products", "update")]
@@ -94,7 +103,11 @@ namespace System.Api.Controllers.Inventory
         {
             var actorResult = currentUser.GetActorContext();
             if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await stockMovementUseCases.ListStockMovements.Execute(actorResult.Value, id, query).ToValueOrProblemDetails();
+
+            var costResult = currentUser.HasPermission("products", "cost");
+            var canSeeCost = costResult.IsSuccess && costResult.Value;
+
+            return await stockMovementUseCases.ListStockMovements.Execute(actorResult.Value, id, query, canSeeCost).ToValueOrProblemDetails();
         }
     }
 }

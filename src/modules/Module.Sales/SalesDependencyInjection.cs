@@ -50,6 +50,7 @@ public static class SalesDependencyInjection
                         .AddScoped<DeleteMovement>();
 
                 services.AddScoped<ISalesIntegrationService, SalesIntegrationService>();
+                services.AddScoped<IProductSalesStatsService, ProductSalesStatsService>();
                 services.AddScoped<ISalesNumberGenerator, SalesNumberGenerator>();
 
                 return services;

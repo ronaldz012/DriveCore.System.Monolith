@@ -15,7 +15,8 @@ public class ListStockMovements(
     public async Task<Result<PagedResultDto<ListStockMovementDto>>> Execute(
         ActorContext ctx,
         Guid productVariantId,
-        StockMovementQueryDto queryDto)
+        StockMovementQueryDto queryDto,
+        bool canSeeCost = true)
     {
         var currentBranchId = ctx.BranchId;
 
@@ -84,7 +85,7 @@ public class ListStockMovements(
             CreatedAt = sm.CreatedAt,
             MovementType = sm.MovementType,
             Quantity = sm.Quantity,
-            UnitCost = sm.UnitCost,
+            UnitCost = canSeeCost ? sm.UnitCost : null,
             UserName = users.GetValueOrDefault(sm.UserId) ?? "Unknown",
             BranchName = branches.GetValueOrDefault(sm.BranchId) ?? "Unknown",
             Notes = sm.Notes,
