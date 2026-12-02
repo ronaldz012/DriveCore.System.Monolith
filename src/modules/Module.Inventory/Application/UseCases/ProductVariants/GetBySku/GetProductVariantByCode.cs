@@ -8,7 +8,7 @@ namespace Module.Inventory.Application.UseCases.ProductVariants.GetBySku;
 
 public class GetProductVariantByCode(IInvDbContext context)
 {
-    public async Task<Result<ProductVariantBySkuDto>> Execute(ActorContext ctx, string skuRequested)
+    public async Task<Result<ProductVariantBySkuDto>> Execute(ActorContext ctx, string skuRequested, bool canSeeCost = true)
     {
         var branch = ctx.BranchIds[0];
         var result = await context.ProductVariants.Select(pv => new ProductVariantBySkuDto
@@ -38,6 +38,9 @@ public class GetProductVariantByCode(IInvDbContext context)
 
         if (!result.IsActive)
             return GetProductVariantByCodeErrors.ProductInactive;
+
+        if (!canSeeCost)
+            result.AverageCost = null;
 
         result.DisplayName = ProductVariant.BuildDisplayName(
             result.CategoryName, result.BrandName, result.ProductName, result.ColorName, result.Size);

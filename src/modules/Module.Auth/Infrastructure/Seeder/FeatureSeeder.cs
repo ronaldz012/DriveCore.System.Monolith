@@ -36,6 +36,19 @@ public class FeatureSeeder(IAuthDbContext context) : IDataSeeder
                 IsMenu = true,
                 CreatedAt   = DateTime.UtcNow,
                 AvailableActions = GetGenericCrudActions("productos")
+                    .Append(new FeatureAction
+                    {
+                        Key = "stats",
+                        DisplayName = "Ver estadísticas",
+                        Description = "Permite ver el análisis de productos: rotación, ventas por talla y color, stock y artículos sin movimiento."
+                    })
+                    .Append(new FeatureAction
+                    {
+                        Key = "cost",
+                        DisplayName = "Ver costos y márgenes",
+                        Description = "Permite ver el costo promedio, el precio de compra y el margen en el catálogo y las estadísticas."
+                    })
+                    .ToList()
             },
             new()
             {

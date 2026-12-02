@@ -6,7 +6,7 @@ using Module.Inventory.Application.Abstraction;
 namespace Module.Inventory.Application.UseCases.ProductVariants.GetById;
 public class GetProductVariantDetails(IInvDbContext context)
 {
-public async Task<Result<ProductVariantDetailsDto>> Execute(ActorContext ctx, Guid id)
+public async Task<Result<ProductVariantDetailsDto>> Execute(ActorContext ctx, Guid id, bool canSeeCost = true)
 {
     var currentBranchId = ctx.BranchIds.First();
     
@@ -34,6 +34,9 @@ public async Task<Result<ProductVariantDetailsDto>> Execute(ActorContext ctx, Gu
 
     if (result is null)
         return GetProductVariantDetailsErrors.VariantNotFound;
+
+    if (!canSeeCost)
+        result.AverageCost = null;
 
     return result;
 }

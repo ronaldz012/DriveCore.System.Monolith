@@ -40,7 +40,10 @@ namespace System.Api.Controllers.Inventory
         [RequireFeature("products", "read", true)]
         public async Task<IActionResult> SearchProduct([FromQuery] string request, [FromQuery] bool? includeInactive)
         {
-            return await productUseCases.SearchProducts.Execute(request, includeInactive).ToValueOrProblemDetails();
+            var costResult = currentUser.HasPermission("products", "cost");
+            var canSeeCost = costResult.IsSuccess && costResult.Value;
+
+            return await productUseCases.SearchProducts.Execute(request, includeInactive, canSeeCost).ToValueOrProblemDetails();
         }
 
         [HttpGet("{id:guid}")]
@@ -49,7 +52,11 @@ namespace System.Api.Controllers.Inventory
         {
             var actorResult = currentUser.GetActorContext();
             if (!actorResult.IsSuccess)  return actorResult.ToValueOrProblemDetails();
-            return await productUseCases.ProductDetails.Execute(actorResult.Value, id).ToValueOrProblemDetails();
+
+            var costResult = currentUser.HasPermission("products", "cost");
+            var canSeeCost = costResult.IsSuccess && costResult.Value;
+
+            return await productUseCases.ProductDetails.Execute(actorResult.Value, id, canSeeCost).ToValueOrProblemDetails();
         }
         
 

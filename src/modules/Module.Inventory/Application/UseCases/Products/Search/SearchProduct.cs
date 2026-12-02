@@ -6,7 +6,7 @@ namespace Module.Inventory.Application.UseCases.Products.Search;
 
 public class SearchProduct(IInvDbContext context)
 {
-    public async Task<Result<List<ProductDto>>> Execute(string query, bool? includeInactive = null)
+    public async Task<Result<List<ProductDto>>> Execute(string query, bool? includeInactive = null, bool canSeeCost = true)
     {
         if (string.IsNullOrWhiteSpace(query)) return new List<ProductDto>();
 
@@ -62,6 +62,11 @@ public class SearchProduct(IInvDbContext context)
             })
             .Take(10)
             .ToListAsync();
+
+        if (!canSeeCost)
+            foreach (var product in result)
+                foreach (var variant in product.ProductVariants)
+                    variant.AverageCost = null;
 
         return result;
     }
