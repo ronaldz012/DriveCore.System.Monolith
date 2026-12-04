@@ -52,7 +52,11 @@ public sealed class ProductStatsRow
     public decimal AvgDailyUnits { get; set; }
     public decimal? WeeksOfCover { get; set; }
     public decimal SellThroughPct { get; set; }
-    public bool IsSlowMover { get; set; }
+
+    // Cover / replenishment.
+    public CoverStatus? CoverStatus { get; set; }
+    public DateTime? EstimatedRunOutDate { get; set; }
+    public int? SuggestedRestockUnits { get; set; }
 }
 
 /// <summary>
@@ -61,12 +65,9 @@ public sealed class ProductStatsRow
 /// </summary>
 public class ProductStatsReader(IInvDbContext context, IProductSalesStatsService salesStats)
 {
-    private const int DefaultSlowMoverDays = 60;
-
     public async Task<List<ProductStatsRow>> Read(ActorContext ctx, ProductStatsQueryDto filter)
     {
         var (fromUtc, toUtc) = ResolveWindow(filter);
-        var slowMoverDays = filter.SlowMoverDays ?? DefaultSlowMoverDays;
         var branchIds = ctx.BranchIds.ToList();
 
         // ---- Catalog side (SQL filters) ----
@@ -155,6 +156,8 @@ public class ProductStatsReader(IInvDbContext context, IProductSalesStatsService
         // ---- Metrics ----
         var windowDays = Math.Max((toUtc - fromUtc).TotalDays, 1);
         var now = DateTime.UtcNow;
+        var critWeeks = filter.CoverCritWeeks;
+        var okWeeks = filter.CoverOkWeeks;
 
         foreach (var row in rows)
         {
@@ -175,16 +178,22 @@ public class ProductStatsReader(IInvDbContext context, IProductSalesStatsService
                 ? Math.Round((decimal)salesUnits / denominator * 100, 2)
                 : 0;
 
-            row.IsSlowMover = row.Stock > 0
-                && (row.LastSoldAt is null || row.DaysSinceLastSale >= slowMoverDays);
+            // Cover is a projection from today at the window's sales rhythm.
+            row.CoverStatus = ResolveCoverStatus(row.Stock, row.WeeksOfCover, critWeeks, okWeeks);
+            row.EstimatedRunOutDate = row.WeeksOfCover is null
+                ? null
+                : now.Date.AddDays((int)Math.Ceiling(row.WeeksOfCover.Value * 7m));
+            row.SuggestedRestockUnits = row.CoverStatus is CoverStatus.Crit or CoverStatus.Warn
+                ? Math.Max(0, (int)Math.Ceiling(row.AvgDailyUnits * okWeeks * 7m) - row.Stock)
+                : null;
         }
 
         // ---- Metric filters (computed values, applied in memory) ----
         IEnumerable<ProductStatsRow> filtered = rows;
         if (filter.WithStock == true)
             filtered = filtered.Where(r => r.Stock > 0);
-        if (filter.SlowMoverDays is not null)
-            filtered = filtered.Where(r => r.IsSlowMover);
+        if (filter.MaxNetUnits is not null)
+            filtered = filtered.Where(r => r.NetUnits <= filter.MaxNetUnits.Value);
         if (filter.MaxWeeksOfCover is not null)
         {
             // Replenishment filter: only variants that are actually selling.
@@ -194,6 +203,17 @@ public class ProductStatsReader(IInvDbContext context, IProductSalesStatsService
         }
 
         return filtered.ToList();
+    }
+
+    private static CoverStatus? ResolveCoverStatus(
+        int stock, decimal? weeksOfCover, decimal critWeeks, decimal okWeeks)
+    {
+        if (weeksOfCover is null)
+            return stock > 0 ? CoverStatus.Dead : null;
+
+        if (weeksOfCover <= critWeeks) return CoverStatus.Crit;
+        if (weeksOfCover <= okWeeks) return CoverStatus.Warn;
+        return CoverStatus.Ok;
     }
 
     private static (DateTime fromUtc, DateTime toUtc) ResolveWindow(ProductStatsQueryDto filter)

@@ -30,6 +30,12 @@ public class ProductStatsCapabilitiesDto
 
     /// <summary>True when the actor has sales:readAll in every branch of the scope.</summary>
     public bool CanSeeRevenue { get; set; }
+
+    /// <summary>Weeks of cover at or below which a variant is flagged "crit".</summary>
+    public decimal CoverCritWeeks { get; set; }
+
+    /// <summary>Weeks of cover at or below which a variant is flagged "warn" (restock target).</summary>
+    public decimal CoverOkWeeks { get; set; }
 }
 
 public class ProductStatsTotalsDto
@@ -38,7 +44,6 @@ public class ProductStatsTotalsDto
     public int BranchesInScope { get; set; }
 
     public int VariantsInScope { get; set; }
-    public int DeadVariants { get; set; }
     public int UnitsSold { get; set; }
     public int StockUnits { get; set; }
     public decimal SellThroughPct { get; set; }

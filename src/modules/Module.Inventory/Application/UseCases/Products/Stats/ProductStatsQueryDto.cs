@@ -28,10 +28,11 @@ public class ProductStatsQueryDto : PaginationQueryDto, IValidatableObject
     /// <summary>Only variants with stock in the active branch.</summary>
     public bool? WithStock { get; set; }
 
-    /// <summary>Only variants with stock and no sales in the last N days.
-    /// The summary always computes DeadVariants with this threshold
-    /// (60 days when omitted).</summary>
-    public int? SlowMoverDays { get; set; }
+    /// <summary>
+    /// Only variants whose net units in the period are at most N.
+    /// 0 is the dormancy preset; negative values are included.
+    /// </summary>
+    public int? MaxNetUnits { get; set; }
 
     /// <summary>
     /// Only variants that are SELLING and whose stock covers less than N weeks
@@ -41,8 +42,21 @@ public class ProductStatsQueryDto : PaginationQueryDto, IValidatableObject
     public decimal? MaxWeeksOfCover { get; set; }
 
     /// <summary>
-    /// Include variants of inactive products. Defaults to true: dead stock
-    /// frequently lives in products that were deactivated with units left.
+    /// Weeks of cover at or below which a variant is flagged "crit" (default 3).
+    /// </summary>
+    [Range(0.01, 999999, ErrorMessage = "coverCritWeeks must be greater than 0")]
+    public decimal CoverCritWeeks { get; set; } = 3m;
+
+    /// <summary>
+    /// Weeks of cover at or below which a variant is flagged "warn" and the
+    /// target used by suggestedRestockUnits (default 8).
+    /// </summary>
+    [Range(0.01, 999999, ErrorMessage = "coverOkWeeks must be greater than 0")]
+    public decimal CoverOkWeeks { get; set; } = 8m;
+
+    /// <summary>
+    /// Include variants of inactive products. Defaults to false: deactivated
+    /// products are out of scope (we no longer track them).
     /// </summary>
     public bool? IncludeInactive { get; set; }
 
@@ -55,6 +69,12 @@ public class ProductStatsQueryDto : PaginationQueryDto, IValidatableObject
             yield return new ValidationResult(
                 "dateTo must be greater than or equal to dateFrom",
                 [nameof(DateTo)]);
+
+        // Cross-field only: each bound is validated by [Range] above.
+        if (CoverCritWeeks >= CoverOkWeeks)
+            yield return new ValidationResult(
+                "coverCritWeeks must be lower than coverOkWeeks",
+                [nameof(CoverCritWeeks), nameof(CoverOkWeeks)]);
     }
 }
 
