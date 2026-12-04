@@ -152,7 +152,6 @@ public class ProductStatsTests
 
         Assert.Equal(2, totals.BranchesInScope);
         Assert.Equal(4, totals.VariantsInScope);
-        Assert.Equal(2, totals.DeadVariants);           // V3 (never sold) + V4 (90 days)
         Assert.Equal(4, totals.UnitsSold);
         Assert.Equal(37, totals.StockUnits);            // 22 + 10 + 5
         Assert.Equal(696m, totals.StockAtCost);         // 22*18 + 10*25 + 5*10
@@ -182,11 +181,34 @@ public class ProductStatsTests
         // Operational data stays visible.
         Assert.Equal(4, totals.UnitsSold);
         Assert.Equal(37, totals.StockUnits);
-        Assert.Equal(2, totals.DeadVariants);
 
         Assert.False(result.Value.Capabilities.CanSeeCost);
         Assert.False(result.Value.Capabilities.CanSeeRevenue);
         Assert.Null(result.Value.ByCategory.Single().Revenue);
+    }
+
+    [Fact]
+    public async Task Summary_ShouldCountDormantVariants_ThroughTheGenericFilter()
+    {
+        using var ctx = CreateDbContext();
+        var catalog = await SeedCatalog(ctx);
+
+        var sut = new GetProductStatsSummary(new ProductStatsReader(ctx, CreateSales(catalog)), CreateBranchServiceMock());
+
+        // "Dormidos" preset: has stock and netUnits <= 0 in the period.
+        var filter = Query();
+        filter.WithStock = true;
+        filter.MaxNetUnits = 0;
+
+        var result = await sut.Execute(ActorBoth(), filter, canSeeCost: true, canSeeRevenue: true);
+
+        Assert.True(result.IsSuccess);
+        var totals = result.Value!.Totals;
+
+        Assert.Equal(2, totals.VariantsInScope);        // V3 + V4
+        Assert.Equal(0, totals.UnitsSold);
+        Assert.Equal(300m, totals.StockAtCost);         // 10*25 + 5*10
+        Assert.Equal(15, totals.StockUnits);
     }
 
     [Fact]
@@ -289,7 +311,7 @@ public class ProductStatsTests
     }
 
     [Fact]
-    public async Task Variants_ShouldMarkDeadStock()
+    public async Task Variants_ShouldExposeCoverAndAgingFacts()
     {
         using var ctx = CreateDbContext();
         var catalog = await SeedCatalog(ctx);
@@ -301,13 +323,13 @@ public class ProductStatsTests
         Assert.True(result.IsSuccess);
         var bySku = result.Value!.Items.ToDictionary(x => x.Sku, x => x);
 
-        Assert.False(bySku["V1"].IsSlowMover);                       // sold today
-        Assert.True(bySku["V3"].IsSlowMover);                         // never sold, has stock
+        Assert.Equal(CoverStatus.Ok, bySku["V1"].CoverStatus);       // sells, plenty of cover
+        Assert.Null(bySku["V2"].CoverStatus);                        // no stock, no sales
+        Assert.Equal(CoverStatus.Dead, bySku["V3"].CoverStatus);     // never sold, has stock
         Assert.Null(bySku["V3"].LastSoldAt);
         Assert.Null(bySku["V3"].DaysSinceLastSale);
-        Assert.True(bySku["V4"].IsSlowMover);                         // last sold 90 days ago
+        Assert.Equal(CoverStatus.Dead, bySku["V4"].CoverStatus);     // no sales in the window
         Assert.Equal(90, bySku["V4"].DaysSinceLastSale);
-        Assert.False(bySku["V2"].IsSlowMover);                        // no stock at all
     }
 
     [Fact]
@@ -322,12 +344,12 @@ public class ProductStatsTests
         var withStockResult = await sut.Execute(ActorBoth(), withStock, canSeeCost: true, canSeeRevenue: true);
         Assert.Equal(3, withStockResult.Value!.TotalCount);          // V2 has no stock
 
-        var slowMovers = Query();
-        slowMovers.WithStock = true;
-        slowMovers.SlowMoverDays = 60;
-        var slowResult = await sut.Execute(ActorBoth(), slowMovers, canSeeCost: true, canSeeRevenue: true);
-        Assert.Equal(2, slowResult.Value!.TotalCount);               // V3 + V4
-        Assert.All(slowResult.Value.Items, i => Assert.True(i.IsSlowMover));
+        var dormant = Query();
+        dormant.WithStock = true;
+        dormant.MaxNetUnits = 0;
+        var dormantResult = await sut.Execute(ActorBoth(), dormant, canSeeCost: true, canSeeRevenue: true);
+        Assert.Equal(2, dormantResult.Value!.TotalCount);            // V3 + V4
+        Assert.All(dormantResult.Value.Items, i => Assert.Equal(CoverStatus.Dead, i.CoverStatus));
 
         // Replenishment: only variants that SELL enter this list. V1 sells 4 in
         // the 30-day window with 22 units of stock → ~23.6 weeks of cover.
@@ -387,25 +409,93 @@ public class ProductStatsTests
         Assert.Equal(new[] { "V1", "V2" }, result.Value.Items.Select(i => i.Sku).ToArray());
     }
 
-    // ------------------------------------------------------------------ Validation
+    // ------------------------------------------------------------------ Cover / replenishment
 
     [Fact]
-    public async Task Execute_ShouldRequireDateRange()
+    public async Task Variants_ShouldClassifyCoverAndSuggestRestock()
+    {
+        using var ctx = CreateDbContext();
+        var catalog = await SeedCatalog(ctx);
+
+        // V1 sells 40 units in the 31-day window (date-only upper bound includes
+        // the whole day) with 22 units of stock:
+        // avgDaily = 1.2903, cover = 22 / (1.2903 * 7) = 2.44 weeks → crit.
+        var sales = CreateSales(catalog);
+        sales.Aggregates = [new VariantSalesAggregateDto(BranchA, catalog.V1, 40, 0, 40, 1800m, 0m)];
+
+        var sut = new ListProductStatsVariants(new ProductStatsReader(ctx, sales));
+
+        var result = await sut.Execute(ActorBoth(), Query(), canSeeCost: true, canSeeRevenue: true);
+
+        Assert.True(result.IsSuccess, result.Error?.Message);
+        var bySku = result.Value!.Items.ToDictionary(x => x.Sku, x => x);
+
+        var v1 = bySku["V1"];
+        Assert.Equal(CoverStatus.Crit, v1.CoverStatus);
+        Assert.Equal(2.44m, v1.WeeksOfCover);
+        Assert.NotNull(v1.EstimatedRunOutDate);
+        Assert.Equal(
+            DateTime.UtcNow.Date.AddDays((int)Math.Ceiling(v1.WeeksOfCover!.Value * 7m)),
+            v1.EstimatedRunOutDate);
+        Assert.Equal(51, v1.SuggestedRestockUnits);      // ceil(1.2903 * 8 * 7) - 22
+
+        // Dead stock: units on hand, no sales in the window.
+        Assert.Equal(CoverStatus.Dead, bySku["V3"].CoverStatus);
+        Assert.Null(bySku["V3"].EstimatedRunOutDate);
+        Assert.Null(bySku["V3"].SuggestedRestockUnits);
+        Assert.Equal(CoverStatus.Dead, bySku["V4"].CoverStatus);
+
+        // No stock and no sales: nothing to do.
+        Assert.Null(bySku["V2"].CoverStatus);
+        Assert.Null(bySku["V2"].EstimatedRunOutDate);
+        Assert.Null(bySku["V2"].SuggestedRestockUnits);
+    }
+
+    [Fact]
+    public async Task Variants_ShouldHonorCoverThresholdOverrides()
+    {
+        using var ctx = CreateDbContext();
+        var catalog = await SeedCatalog(ctx);
+
+        var sales = CreateSales(catalog);
+        sales.Aggregates = [new VariantSalesAggregateDto(BranchA, catalog.V1, 40, 0, 40, 1800m, 0m)];
+
+        var sut = new ListProductStatsVariants(new ProductStatsReader(ctx, sales));
+
+        // Cover is 2.44 weeks.
+        var warn = Query();
+        warn.CoverCritWeeks = 1;
+        warn.CoverOkWeeks = 5;
+        var warnResult = await sut.Execute(ActorBoth(), warn, canSeeCost: true, canSeeRevenue: true);
+        var warnV1 = warnResult.Value!.Items.Single(x => x.Sku == "V1");
+        Assert.Equal(CoverStatus.Warn, warnV1.CoverStatus);
+        Assert.Equal(24, warnV1.SuggestedRestockUnits);   // ceil(1.2903 * 5 * 7) - 22
+
+        var ok = Query();
+        ok.CoverCritWeeks = 1;
+        ok.CoverOkWeeks = 2;
+        var okResult = await sut.Execute(ActorBoth(), ok, canSeeCost: true, canSeeRevenue: true);
+        var okV1 = okResult.Value!.Items.Single(x => x.Sku == "V1");
+        Assert.Equal(CoverStatus.Ok, okV1.CoverStatus);
+        Assert.Null(okV1.SuggestedRestockUnits);
+    }
+
+    [Fact]
+    public async Task Summary_ShouldExposeEffectiveCoverThresholds()
     {
         using var ctx = CreateDbContext();
         var catalog = await SeedCatalog(ctx);
         var sut = new GetProductStatsSummary(new ProductStatsReader(ctx, CreateSales(catalog)), CreateBranchServiceMock());
 
-        var missing = new ProductStatsQueryDto();
-        var missingResult = await sut.Execute(ActorBoth(), missing, canSeeCost: true, canSeeRevenue: true);
-        Assert.False(missingResult.IsSuccess);
-        Assert.Equal(ProductStatsErrors.DateRangeRequired, missingResult.Error);
+        var defaults = await sut.Execute(ActorBoth(), Query(), canSeeCost: true, canSeeRevenue: true);
+        Assert.Equal(3m, defaults.Value!.Capabilities.CoverCritWeeks);
+        Assert.Equal(8m, defaults.Value.Capabilities.CoverOkWeeks);
 
-        var inverted = Query();
-        inverted.DateFrom = Day.AddDays(10);
-        inverted.DateTo = Day;
-        var invertedResult = await sut.Execute(ActorBoth(), inverted, canSeeCost: true, canSeeRevenue: true);
-        Assert.False(invertedResult.IsSuccess);
-        Assert.Equal(ProductStatsErrors.InvalidDateRange, invertedResult.Error);
+        var custom = Query();
+        custom.CoverCritWeeks = 2;
+        custom.CoverOkWeeks = 6;
+        var result = await sut.Execute(ActorBoth(), custom, canSeeCost: true, canSeeRevenue: true);
+        Assert.Equal(2m, result.Value!.Capabilities.CoverCritWeeks);
+        Assert.Equal(6m, result.Value.Capabilities.CoverOkWeeks);
     }
 }

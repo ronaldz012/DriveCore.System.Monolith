@@ -49,10 +49,27 @@ public class ProductStatsVariantDto
     /// <summary>Null when the variant had no sales in the window.</summary>
     public decimal? WeeksOfCover { get; set; }
 
+    /// <summary>Cover status; null when there is no stock and no sales.</summary>
+    public CoverStatus? CoverStatus { get; set; }
+
+    /// <summary>Projected stock-out date at the window's rhythm (UTC). Null when it never sells.</summary>
+    public DateTime? EstimatedRunOutDate { get; set; }
+
+    /// <summary>Units to buy to reach coverOkWeeks. Null when no restock is needed.</summary>
+    public int? SuggestedRestockUnits { get; set; }
+
     public decimal SellThroughPct { get; set; }
 
     // Aging.
     public DateTime? LastSoldAt { get; set; }
     public int? DaysSinceLastSale { get; set; }
-    public bool IsSlowMover { get; set; }
+}
+
+/// <summary>Cover status of a variant at the window's sales rhythm.</summary>
+public enum CoverStatus
+{
+    Crit,
+    Warn,
+    Ok,
+    Dead
 }

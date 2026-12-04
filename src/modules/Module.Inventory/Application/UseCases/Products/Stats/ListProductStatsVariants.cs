@@ -15,9 +15,6 @@ public class ListProductStatsVariants(ProductStatsReader reader)
     public async Task<Result<PagedResultDto<ProductStatsVariantDto>>> Execute(
         ActorContext ctx, ProductStatsQueryDto filter, bool canSeeCost, bool canSeeRevenue)
     {
-        var validation = GetProductStatsSummary.Validate(filter);
-        if (validation is not null) return validation;
-
         var rows = await reader.Read(ctx, filter);
 
         var sortBy = filter.SortBy;
@@ -101,10 +98,12 @@ public class ListProductStatsVariants(ProductStatsReader reader)
             StockValueAtCost = canSeeCost ? ProductStatsMath.Round(r.Stock * r.AverageCost) : null,
             AvgDailyUnits = r.AvgDailyUnits,
             WeeksOfCover = r.WeeksOfCover,
+            CoverStatus = r.CoverStatus,
+            EstimatedRunOutDate = r.EstimatedRunOutDate,
+            SuggestedRestockUnits = r.SuggestedRestockUnits,
             SellThroughPct = r.SellThroughPct,
             LastSoldAt = r.LastSoldAt,
-            DaysSinceLastSale = r.DaysSinceLastSale,
-            IsSlowMover = r.IsSlowMover
+            DaysSinceLastSale = r.DaysSinceLastSale
         };
     }
 }

@@ -15,9 +15,6 @@ public class GetProductStatsSummary(ProductStatsReader reader, IBranchService br
     public async Task<Result<ProductStatsSummaryDto>> Execute(
         ActorContext ctx, ProductStatsQueryDto filter, bool canSeeCost, bool canSeeRevenue)
     {
-        var validation = Validate(filter);
-        if (validation is not null) return validation;
-
         var rows = await reader.Read(ctx, filter);
 
         var branchesResult = await branchService.GetBranchesByIds(ctx.BranchIds.ToList());
@@ -39,7 +36,6 @@ public class GetProductStatsSummary(ProductStatsReader reader, IBranchService br
             {
                 BranchesInScope = ctx.BranchIds.Count,
                 VariantsInScope = rows.Count,
-                DeadVariants = rows.Count(r => r.IsSlowMover),
                 UnitsSold = unitsSold,
                 StockUnits = stockUnits,
                 SellThroughPct = ProductStatsMath.Pct(salesUnits, salesUnits + stockUnits),
@@ -50,7 +46,9 @@ public class GetProductStatsSummary(ProductStatsReader reader, IBranchService br
             Capabilities = new ProductStatsCapabilitiesDto
             {
                 CanSeeCost = canSeeCost,
-                CanSeeRevenue = canSeeRevenue
+                CanSeeRevenue = canSeeRevenue,
+                CoverCritWeeks = filter.CoverCritWeeks,
+                CoverOkWeeks = filter.CoverOkWeeks
             },
             ByCategory = BuildBreakdown(rows, r => (r.CategoryId, r.CategoryName, 0), canSeeRevenue, sequentialOrder: false),
             ByBrand = BuildBreakdown(rows, r => (r.BrandId, r.BrandName, 0), canSeeRevenue, sequentialOrder: false),
@@ -59,17 +57,6 @@ public class GetProductStatsSummary(ProductStatsReader reader, IBranchService br
         };
 
         return summary;
-    }
-
-    internal static Error? Validate(ProductStatsQueryDto filter)
-    {
-        if (filter.DateFrom is null || filter.DateTo is null)
-            return ProductStatsErrors.DateRangeRequired;
-
-        if (filter.DateTo.Value < filter.DateFrom.Value)
-            return ProductStatsErrors.InvalidDateRange;
-
-        return null;
     }
 
     private static List<ProductStatsBreakdownDto> BuildBreakdown(
